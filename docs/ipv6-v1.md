@@ -45,20 +45,45 @@ certify this RPDB ordering for an arbitrary host.
 
 ## Next design and acceptance gates
 
-- Prefer testing a cgroup socket-create eBPF hook in an isolated guest to
-  apply the mark before initial route and source selection. A cooperative
-  `SO_MARK` control proves the routing mechanism, not transparent
-  application support. NAT66 remains a lab comparator, not a default or a
-  fallback. If an early hook cannot preserve the other paths, keep M1
+The [offline socket-create fixture](../scripts/ipv6-sock-create-lab/README.md)
+implements a synthetic dual-stack guest test for these gates; it does not
+enable or approve production policy.
+
+### Guest result
+
+The fixture passed on Ubuntu 26.04 in a disposable, offline QEMU overlay.
+The kernel loaded and attached the cgroup program. Unprivileged IPv6 TCP,
+connected UDP, and unconnected UDP reached the selected peer over the
+direct link with the direct source, without NAT. On one unconnected UDP
+socket, alternating selected and unselected destinations took the expected
+direct and host-policy paths. Same-UID unmanaged and explicit host-policy
+controls, connected and scoped link-local probes, and fresh native and
+IPv4-mapped traffic retained their expected paths. Fresh sockets fell back
+after withdrawal and no longer carried the fixture bit after detach.
+
+**Remaining compatibility gate:** mapped IPv4 carried the socket mark even
+though its ordinary path was unchanged in this fixture. In both families,
+the fixture mark combined with the exact VPN exception mark changed the
+synthetic RPDB decision. This is not a generally neutral mark or evidence
+of live VPN compatibility. The test did not automate fallback for RA or
+address expiry, prove behavior of established sockets on withdrawal, or
+exercise forced interruption recovery in the guest.
+
+### Production work still open
+
+- A cgroup socket-create hook passed the guest prototype, applying the mark
+  before initial route and source selection. NAT66 remains a lab
+  comparator, not a default or a fallback. If an early hook cannot
+  preserve other paths in supported production configurations, keep M1
   IPv6 behavior rather than add translation by default.
 - For the prototype, restrict the direct IPv6 lookup to explicit off-link
   test destinations, so other traffic continues through the host RPDB.
   A lookup miss leaves the socket mark set: verify that this bit remains
   neutral to host policy, including inverted IPv4/IPv6 rules and mapped
   IPv4 flows. Do not equate looking up `main` with following host policy.
-- Validate real placement in a dual-stack VM, including IPv4-mapped sockets,
-  unmanaged and explicit host-policy controls, connected/link-local traffic,
-  externally managed address/default-route changes, and fallback/recovery.
+- With the synthetic dual-stack controls verified, validate compatibility
+  with actual mark writers and externally managed address/default-route
+  changes on supported platforms, including fallback and recovery.
 - Keep current host-policy fallback if a direct IPv6 address or route is
   unavailable. Do not equate any fallback with VPN-only enforcement. A
   default advertised on an uplink with only a link-local address is not
