@@ -12,9 +12,10 @@ import (
 )
 
 type Config struct {
-	Interface string   `toml:"interface"`
-	Reconcile Duration `toml:"reconcile"`
-	Apps      []string `toml:"apps"`
+	Interface string    `toml:"interface"`
+	Reconcile Duration  `toml:"reconcile"`
+	Apps      []string  `toml:"apps"`
+	M1        *M1Config `toml:"m1"`
 }
 
 // Duration wraps time.Duration for TOML unmarshaling.
@@ -30,7 +31,8 @@ func (d *Duration) UnmarshalText(text []byte) error {
 
 func LoadConfig(path string) (*Config, error) {
 	var cfg Config
-	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+	md, err := toml.DecodeFile(path, &cfg)
+	if err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 	if cfg.Interface == "" {
@@ -55,6 +57,14 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if cfg.Reconcile.Duration == 0 {
 		cfg.Reconcile.Duration = 5 * time.Second
+	}
+	if cfg.M1 != nil {
+		if keys := md.Undecoded(); len(keys) != 0 {
+			return nil, fmt.Errorf("unknown M1 configuration keys: %v", keys)
+		}
+		if err := cfg.M1.validate(cfg.Reconcile.Duration); err != nil {
+			return nil, err
+		}
 	}
 	return &cfg, nil
 }

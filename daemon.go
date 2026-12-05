@@ -33,6 +33,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 		return fmt.Errorf("loading config: %w", err)
 	}
 	d.config = cfg
+	if cfg.M1 != nil {
+		return runM1(ctx, d.configPath, cfg, d.logger)
+	}
 
 	// Create cgroup.
 	cgroupID, err := CreateCgroup()
@@ -127,6 +130,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 // handleConfigChange is called serially from the config watcher goroutine.
 func (d *Daemon) handleConfigChange(newCfg *Config) {
+	if newCfg.M1 != nil {
+		d.logger.Warn("switching to M1 requires restart; keeping legacy configuration")
+		return
+	}
 	oldCfg := d.config
 
 	// Update app list.
@@ -156,6 +163,9 @@ func (d *Daemon) handleConfigChange(newCfg *Config) {
 
 // Shutdown tears down all infrastructure in reverse order.
 func (d *Daemon) Shutdown() {
+	if d.config == nil || d.config.M1 != nil {
+		return
+	}
 	d.logger.Info("shutting down")
 
 	if d.nft != nil {

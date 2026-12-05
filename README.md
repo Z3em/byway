@@ -2,6 +2,10 @@
 
 Transparent per-app VPN bypass on Linux.
 
+The existing configuration selects **legacy mode**. For the opt-in,
+single-uplink IPv4 TCP/UDP policy, see **[M1 v1](docs/m1-v1.md)**. The
+architecture, prerequisites and lifecycle described below are for legacy mode.
+
 ## 🤔 Problem
 
 Your VPN hijacks all routes. Some apps need to go around it.

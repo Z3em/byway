@@ -31,6 +31,7 @@ type ProcMon struct {
 	apps   map[string]bool
 	mu     sync.RWMutex
 	logger *slog.Logger
+	enroll func(uint32) error
 }
 
 func NewProcMon(apps []string, logger *slog.Logger) *ProcMon {
@@ -221,6 +222,12 @@ func (p *ProcMon) handleExec(pid uint32) {
 	p.mu.RUnlock()
 
 	if match {
+		if p.enroll != nil {
+			if err := p.enroll(pid); err != nil {
+				p.logger.Warn("M1 enrollment failed", "pid", pid, "err", err)
+			}
+			return
+		}
 		if isInBywayCgroup(pid) {
 			return
 		}
