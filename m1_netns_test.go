@@ -35,7 +35,12 @@ func TestM1Namespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer parentNetNS.Close()
-	cmd := exec.CommandContext(ctx, "unshare", "--user", "--map-root-user", "--net", bin, "-test.run=^TestM1NamespaceChild$", "-test.v")
+	args := []string{"--user", "--map-root-user", "--net"}
+	if os.Getenv("BYWAY_M2_GUEST") == "1" {
+		m2CheckGuest(t)
+		args = []string{"--net"}
+	}
+	cmd := exec.CommandContext(ctx, "unshare", append(args, bin, "-test.run=^TestM1NamespaceChild$", "-test.v")...)
 	cmd.Env = append(os.Environ(), "BYWAY_M1_NS_PARENT="+nsIdentity(t))
 	cmd.ExtraFiles = []*os.File{parentNetNS}
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -636,9 +641,15 @@ func TestM1NamespaceChild(t *testing.T) {
 	t.Run("forced crash, residue refusal, and restart", func(t *testing.T) {
 		nsCrashRecovery(t, bin, ip, probes)
 	})
+	if os.Getenv("BYWAY_M2_GUEST") == "1" {
+		t.Run("M2 self-move then privilege drop before first socket", m2GuestFixture)
+	}
 }
 
 func nsMark(mark int) func(string, string, syscall.RawConn) error {
+	if mark == 0 {
+		return nil
+	}
 	return func(_, _ string, raw syscall.RawConn) error {
 		var sockErr error
 		err := raw.Control(func(fd uintptr) {
