@@ -25,7 +25,7 @@ current=$(readlink /proc/self/ns/net)
 [[ $outer == net:\[* && $outer != "$current" ]] || die 'Not in the fixture network namespace.'
 
 probe() {
-    local role=$1 group=$2 marked=$3 direct=$4
+    local role=$1 group=$2 phase=$3
     (
         if [[ -n $group ]]; then
             [[ $group =~ ^/sys/fs/cgroup/byway-ipv6-lab\.[[:alnum:]]{6}/(app|host)$ ]]
@@ -33,7 +33,7 @@ probe() {
         fi
         exec setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=-all \
             --ambient-caps=-all --bounding-set=-all --no-new-privs \
-            python3 -IB "$here/probe.py" "$role" "$marked" "$direct"
+            python3 -IB "$here/probe.py" "$role" "$phase"
     )
 }
 candidate() {
@@ -42,23 +42,37 @@ candidate() {
 assert_empty() {
     [[ -z $(cat "$1/cgroup.procs") ]] || die "Socket owners not drained from $1"
 }
-if [[ $# == 2 && $1 == attached ]]; then
+if [[ ${1:-} == attached || ${1:-} == detached ]]; then
+    [[ ${2:-} =~ ^/sys/fs/cgroup/byway-ipv6-lab\.[[:alnum:]]{6}/app$ ]] ||
+        die 'Invalid fixture app cgroup.'
+fi
+if [[ $# == 3 && $1 == attached ]]; then
     app=$2
-    probe explicit-app "$app" 1 1
-    probe explicit-host-policy "${app%/*}/host" 0 0
-    probe unmanaged '' 0 0
-    echo 'Withdrawing candidate eligibility while the hook is still attached.'
-    candidate del
-    ip -6 route del "$target/128" table 1717
-    ip -6 addr del 2001:db8:10::2/64 dev direct
-    probe app-after-withdrawal "$app" 1 0
+    phase=$3
+    case "$phase" in
+        baseline)
+            probe explicit-app "$app" baseline
+            probe explicit-host-policy "${app%/*}/host" unmarked
+            probe unmanaged '' unmarked
+            echo 'Withdrawing candidate eligibility while the guard-only hook is attached.'
+            candidate del
+            ip -6 route del "$target/128" table 1717
+            ip -6 addr del 2001:db8:10::2/64 dev direct
+            probe app-after-withdrawal "$app" withdraw
+            probe unmanaged-after-withdrawal '' unmarked
+            ;;
+        seed-exact|seed-other|replace|merge)
+            probe explicit-app "$app" "$phase"
+            ;;
+        *) die 'Invalid attached phase.' ;;
+    esac
     assert_empty "$app"
     assert_empty "${app%/*}/host"
     echo 'Socket owners drained; returning to loader for detach.'
     exit 0
 fi
 if [[ $# == 2 && $1 == detached ]]; then
-    probe app-after-detach "$2" 0 0
+    probe app-after-detach "$2" unmarked
     exit 0
 fi
 [[ $# == 1 && $1 == inner ]] || die 'Invalid phase.'
@@ -189,6 +203,7 @@ for family in -4 -6; do
     route_check vpn "$family" route get "$dst" mark 0
     route_check vpn "$family" route get "$dst" mark "$mark"
     route_check direct "$family" route get "$dst" mark "$oc"
+    route_check vpn "$family" route get "$dst" mark 0x20
     route_check vpn "$family" route get "$dst" mark "$both"
 done
 ip -6 route add "$target/128" via 2001:db8:10::1 dev direct src 2001:db8:10::2 table 1717
@@ -196,6 +211,7 @@ candidate add
 ip -6 rule show
 route_check direct -6 route get "$target" mark "$mark"
 route_check direct -6 route get "$target" mark 0x10020
+route_check direct -6 route get "$target" mark "$both" # /128, not VPN exemption
 route_check vpn -6 route get "$target" mark 0
 route_check vpn -6 route get "$target" mark 0x20
 route_check vpn -6 route get 2001:db8:20::1 mark "$mark"
@@ -208,11 +224,15 @@ for ((i=0;i<100;i++)); do
     sleep .05
 done
 grep -qx ready "$scratch/peer.log" || { cat "$scratch/peer.log" >&2; die 'Probe server did not start.'; }
-in_control "$here/loader" "$cg/app" "$here/run.sh" & loader=$!
-if ! wait "$loader"; then
-    cat "$scratch/peer.log" >&2
-    die 'Loader or attached test phase failed.'
-fi
+# Exactly one owned link per phase. Wait for close before loading the next;
+# writer order within a program follows the emitted instructions.
+for phase in seed-exact seed-other replace merge baseline; do
+    in_control "$here/loader" "$cg/app" "$here/run.sh" "$phase" & loader=$!
+    if ! wait "$loader"; then
+        cat "$scratch/peer.log" >&2
+        die "Loader or attached test phase failed: $phase."
+    fi
+done
 in_control bash "$here/run.sh" detached "$cg/app" & detached=$!
 wait "$detached"
 assert_empty "$cg/app"

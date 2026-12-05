@@ -18,6 +18,9 @@ const (
 	sysBPF     = 321 // Linux amd64 only
 	sockCreate = 2   // BPF_CGROUP_INET_SOCK_CREATE
 	cgroup2    = 0x63677270
+	labMark    = 0x10000
+	vpnMark    = 0xca6c
+	otherMark  = 0x20
 )
 
 type insn struct {
@@ -34,8 +37,53 @@ func bpf(cmd uintptr, attr unsafe.Pointer, size uintptr) (int, error) {
 	return int(fd), nil
 }
 
+// program is a fixed fixture, not a configurable loader. Prefix/suffix
+// writers are synthetic stores in this same program, not separate hooks.
+// Linux struct bpf_sock has family at offset 4 and mark at offset 16.
+func program(phase string) ([]insn, error) {
+	var prefix, suffix []insn
+	store := func(mark int32) []insn {
+		return []insn{
+			{0xb7, 0x02, 0, mark}, // r2 = mark
+			{0x63, 0x21, 16, 0},   // *(u32 *)(r1 + 16) = r2
+		}
+	}
+	readMark := insn{0x61, 0x12, 16, 0} // r2 = *(u32 *)(r1 + 16)
+	switch phase {
+	case "baseline":
+	case "seed-exact":
+		prefix = store(vpnMark)
+	case "seed-other":
+		prefix = store(otherMark)
+	case "replace":
+		suffix = store(vpnMark)
+	case "merge":
+		suffix = []insn{
+			readMark,
+			{0x44, 0x02, 0, vpnMark}, // w2 |= exact VPN mark
+			{0x63, 0x21, 16, 0},      // *(u32 *)(r1 + 16) = r2
+		}
+	default:
+		return nil, fmt.Errorf("invalid fixture phase %q", phase)
+	}
+	guard := append([]insn{
+		readMark,
+		{0x55, 0x02, 2, 0}, // if r2 != 0 skip the two instructions that set the mark
+	}, store(labMark)...)
+	// AF_INET6 includes sockets used for mapped IPv4. Skip all mark logic
+	// for other families; in particular, never set marks on AF_INET.
+	code := []insn{
+		{0x61, 0x12, 4, 0}, // r2 = *(u32 *)(r1 + 4)
+		{0x55, 0x02, int16(len(prefix) + len(guard) + len(suffix)), 10},
+	}
+	code = append(code, prefix...)
+	code = append(code, guard...)
+	code = append(code, suffix...)
+	return append(code, insn{0xb7, 0x00, 0, 1}, insn{0x95, 0x00, 0, 0}), nil
+}
+
 func run() error {
-	if len(os.Args) != 3 || os.Geteuid() != 0 || os.Getenv("BYWAY_IPV6_LAB") != "disposable-qemu" {
+	if len(os.Args) != 4 || os.Geteuid() != 0 || os.Getenv("BYWAY_IPV6_LAB") != "disposable-qemu" {
 		return fmt.Errorf("only run via run.sh in the disposable root QEMU lab")
 	}
 	vm, err := exec.Command("systemd-detect-virt", "--vm").Output()
@@ -61,21 +109,15 @@ func run() error {
 		return fmt.Errorf("requires cgroup v2: type=%#x err=%v", fs.Type, err)
 	}
 
-	// struct bpf_sock: family at 4, mark at 16. AF_INET6 includes
-	// sockets used for mapped IPv4; preserve all existing mark bits.
-	code := [...]insn{
-		{0x61, 0x12, 4, 0},       // r2 = *(u32 *)(r1 + 4)
-		{0x55, 0x02, 3, 10},      // if r2 != AF_INET6 skip mark write
-		{0x61, 0x12, 16, 0},      // r2 = *(u32 *)(r1 + 16)
-		{0x44, 0x02, 0, 0x10000}, // w2 |= fixture bit
-		{0x63, 0x21, 16, 0},      // *(u32 *)(r1 + 16) = r2
-		{0xb7, 0x00, 0, 1},       // return allow
-		{0x95, 0x00, 0, 0},
+	phase := os.Args[3]
+	code, err := program(phase)
+	if err != nil {
+		return err
 	}
 	license := [...]byte{'G', 'P', 'L', 0}
 	log := make([]byte, 65536)
 	var pinned runtime.Pinner
-	pinned.Pin(&code)
+	pinned.Pin(&code[0])
 	pinned.Pin(&license)
 	pinned.Pin(&log[0])
 	defer pinned.Unpin()
@@ -106,8 +148,8 @@ func run() error {
 	}
 	syscall.CloseOnExec(link)
 	syscall.CloseOnExec(prog)
-	fmt.Println("attached unpinned socket-create link")
-	child := exec.Command("bash", os.Args[2], "attached", cg)
+	fmt.Printf("attached unpinned socket-create link phase=%s\n", phase)
+	child := exec.Command("bash", os.Args[2], "attached", cg, phase)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	child.ExtraFiles = []*os.File{os.NewFile(3, "outer-netns")}
 	childErr := child.Run()
@@ -115,7 +157,7 @@ func run() error {
 	if childErr != nil || closeErr != nil {
 		return fmt.Errorf("attached phase: %v; link close: %v", childErr, closeErr)
 	}
-	fmt.Println("closed fixture link")
+	fmt.Printf("closed fixture link phase=%s\n", phase)
 	return nil
 }
 

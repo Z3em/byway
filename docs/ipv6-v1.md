@@ -49,7 +49,7 @@ The [offline socket-create fixture](../scripts/ipv6-sock-create-lab/README.md)
 implements a synthetic dual-stack guest test for these gates; it does not
 enable or approve production policy.
 
-### Guest result
+### Original guest result (unconditional OR)
 
 The fixture passed on Ubuntu 26.04 in a disposable, offline QEMU overlay.
 The kernel loaded and attached the cgroup program. Unprivileged IPv6 TCP,
@@ -69,6 +69,39 @@ of live VPN compatibility. The test did not automate fallback for RA or
 address expiry, prove behavior of established sockets on withdrawal, or
 exercise forced interruption recovery in the guest.
 
+### Guarded follow-up (guest passed)
+
+The fixture now sets the reserved bit only when the `AF_INET6` socket mark
+is zero; every nonzero mark is preserved by the guard. Synthetic stores to
+the real socket mark before the shared guard test the exact exception
+(`0xca6c`) and an unrelated mark (`0x20`). Separate variants write after the
+guard: replacement restores the exact exception without residual bits;
+OR still creates `0x1ca6c` and misses the exception in both families. The
+variants fix instruction order within one fixture program, not execution
+order across real hooks. Acceptance requires reading back the real socket
+mark, checking both families' route decisions, and observing ingress and
+source for native IPv6 and mapped IPv4 packets. The exact exemption taking
+the host's direct default is distinct from Byway's `/128` rule; the latter
+can still match the merged mark, so off-allowlist probes are essential.
+The prior source filter and `/128` scope are unchanged.
+
+The offline Ubuntu guest returned exit status zero. The serial log verified
+the socket mark, peer interface, and peer-observed source for TCP and both
+UDP modes in every phase. The guarded hook preserved the seeded exact and
+unrelated marks, and full replacement restored the exact exemption. A later
+merge still broke the exemption for off-allowlist IPv6 and mapped IPv4; the
+allowlisted IPv6 destination remained direct for a different reason (the
+Byway lookup). Unmanaged and explicit host-policy controls passed. Fresh
+sockets fell back while still marked after manual withdrawal, and the
+fixture verified zero marks on fresh sockets after all five owned links
+closed.
+
+This is a guard against one creation-time collision, not a solution for
+arbitrary mark writers. If the combined mark conflicts with host policy,
+opt out and keep the M1 IPv6 behavior. Do not rewrite VPN policy, require
+IPv6-only sockets, relax desktop authorization, add NAT66, or enroll
+workloads automatically to work around the conflict.
+
 ### Production work still open
 
 - A cgroup socket-create hook passed the guest prototype, applying the mark
@@ -81,9 +114,10 @@ exercise forced interruption recovery in the guest.
   A lookup miss leaves the socket mark set: verify that this bit remains
   neutral to host policy, including inverted IPv4/IPv6 rules and mapped
   IPv4 flows. Do not equate looking up `main` with following host policy.
-- With the synthetic dual-stack controls verified, validate compatibility
-  with actual mark writers and externally managed address/default-route
-  changes on supported platforms, including fallback and recovery.
+- The guarded dual-stack controls passed in the guest. Production admission
+  still needs a way to identify compatible mark writers and reject
+  incompatible or unverified combinations on supported platforms. Validate
+  externally managed address/default-route changes and fallback/recovery.
 - Keep current host-policy fallback if a direct IPv6 address or route is
   unavailable. Do not equate any fallback with VPN-only enforcement. A
   default advertised on an uplink with only a link-local address is not

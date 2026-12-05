@@ -9,6 +9,8 @@ ONLINK = "2001:db8:20::1"
 LINKLOCAL = "fe80::1"
 V4 = "192.0.2.99"
 MARK = 0x10000
+EXACT = 0xCA6C
+UNRELATED = 0x20
 
 
 def endpoint(family, addr, dev=None):
@@ -68,31 +70,45 @@ def exchange(sock, mode, addr, expected):
     print(f"{mode} {addr[0]} -> {actual}", flush=True)
 
 
-def client(role, marked, direct):
+def client(role, phase):
     # Verify the actual client process lacks the privilege to apply a mark.
     import os
     status = dict(line.rstrip().split(":", 1) for line in open("/proc/self/status"))
     assert os.getuid() == os.geteuid() == 65534
     assert all(int(status[key], 16) == 0 for key in ("CapEff", "CapPrm", "CapBnd"))
     assert int(status["NoNewPrivs"]) == 1
-    print(f"role={role} uid={os.getuid()} marked={marked} direct={direct}", flush=True)
+    print(f"role={role} uid={os.getuid()} phase={phase}", flush=True)
     v6, v4 = socket.AF_INET6, socket.AF_INET
     host = "vpnp 2001:db8:20::2"
-    selected = "directp 2001:db8:10::2" if direct else host
+    direct = "directp 2001:db8:10::2"
+    v4_host = "vpnp 198.51.100.2"
+    v4_direct = "directp 203.0.113.2"
+    # Independent expectations: /128 eligibility and exact VPN exemption
+    # are distinct reasons to take direct egress in this synthetic topology.
+    expected_mark, selected, other, mapped = {
+        "baseline": (MARK, direct, host, v4_host),
+        "unmarked": (0, host, host, v4_host),
+        "withdraw": (MARK, host, host, v4_host),
+        "seed-exact": (EXACT, direct, direct, v4_direct),
+        "seed-other": (UNRELATED, host, host, v4_host),
+        "replace": (EXACT, direct, direct, v4_direct),
+        "merge": (MARK | EXACT, direct, host, v4_host),
+    }[phase]
     cases = (
         (v6, TARGET, selected),
-        (v6, OTHER, host),
+        (v6, OTHER, other),
         (v6, ONLINK, host),
         (v6, LINKLOCAL, "vpnp fe80::2"),
-        (v4, V4, "vpnp 198.51.100.2"),
-        (v6, "::ffff:" + V4, "vpnp 198.51.100.2"),
+        (v4, V4, v4_host),
+        (v6, "::ffff:" + V4, mapped),
     )
 
     def open_probe(family, mode):
         sock = socket.socket(family, socket.SOCK_STREAM if mode == "tcp" else socket.SOCK_DGRAM)
         sock.settimeout(2)
         mark = sock.getsockopt(socket.SOL_SOCKET, socket.SO_MARK)
-        assert mark == (MARK if marked and family == v6 else 0), (family, mode, hex(mark))
+        want = expected_mark if family == v6 else 0
+        assert mark == want, (phase, family, mode, hex(mark), hex(want))
         print(f"socket family={family.name} mode={mode} mark={mark:#x}", flush=True)
         return sock
 
@@ -101,7 +117,7 @@ def client(role, marked, direct):
             with open_probe(family, mode) as sock:
                 exchange(sock, mode, endpoint(family, addr, "vpn" if addr == LINKLOCAL else None), expected)
     with open_probe(v6, "sendto") as sock:
-        for addr, expected in ((TARGET, selected), (OTHER, host), (TARGET, selected), (OTHER, host)):
+        for addr, expected in ((TARGET, selected), (OTHER, other), (TARGET, selected), (OTHER, other)):
             exchange(sock, "sendto", endpoint(v6, addr), expected)
 
 
@@ -109,5 +125,5 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["server"]:
         server()
     else:
-        role, marked, direct = sys.argv[1:]
-        client(role, marked == "1", direct == "1")
+        role, phase = sys.argv[1:]
+        client(role, phase)
