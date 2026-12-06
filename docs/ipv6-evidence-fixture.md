@@ -1,9 +1,11 @@
 # Offline IPv6 routing-evidence fixture
 
 This Linux/amd64, build-tagged fixture reads Linux routing facts and passes
-them to the offline v1 planner. It does not configure Byway, attach a hook,
-install the returned intents, create a WireGuard device, probe a destination
-or send test traffic. It is not a trusted production evidence producer.
+them to the offline v1 planner. The collector does not install intents. A
+separately opted-in kernel test stages and withdraws an admitted plan in a
+second disposable namespace. Neither test configures Byway, attaches a
+hook, creates a WireGuard device, or sends test traffic. This is not a
+trusted production evidence producer or a runtime activation path.
 
 ## Baseline and extended run
 
@@ -52,14 +54,15 @@ The guest needs `ip`, `unshare`, `timeout`, `findmnt`, `systemd-detect-virt`,
 IPv6, and kernel dummy-link support; there are no package installs or
 explicit module operations. The entry point requires a read-only ISO mount,
 QEMU/KVM, and a non-root sudo caller. It pins the outer namespace on FD 3 and
-starts a bounded run inside `unshare --net`. The kernel test checks for a
-different namespace and a single down loopback before fixture setup. Only
+starts separate bounded runs inside `unshare --net`. Each kernel test
+checks its own explicit opt-in, a different namespace and a single down
+loopback before fixture setup. Only
 temporary fixture links, addresses, routes and rules are written in that
 namespace. Once its process exits, those objects go away. A passing run
 prints both:
 
 ```text
-BYWAY_IPV6_EVIDENCE_ASSERTIONS replay=22/22 kernel=10/10 watch=5/5
+BYWAY_IPV6_EVIDENCE_ASSERTIONS replay=22/22 kernel=10/10 watch=5/5 rollback=5/5
 BYWAY_IPV6_EVIDENCE_END rc=0
 ```
 
@@ -78,7 +81,12 @@ GOPROXY=off GOTOOLCHAIN=local go test -mod=readonly -tags byway_ipv6_evidence_fi
 (
     exec 3</proc/self/ns/net
     BYWAY_EVIDENCE_NAMESPACE=disposable timeout --kill-after=4s 40s unshare -Urn -- \
-        /tmp/opencode/byway-evidence.test -test.v -test.timeout=30s -test.run '^TestIPv6Evidence'
+        /tmp/opencode/byway-evidence.test -test.v -test.timeout=30s -test.run '^TestIPv6Evidence(Replay|Kernel)'
+)
+(
+    exec 3</proc/self/ns/net
+    BYWAY_EVIDENCE_ROLLBACK_NAMESPACE=disposable timeout --kill-after=4s 40s unshare -Urn -- \
+        /tmp/opencode/byway-evidence.test -test.v -test.timeout=30s -test.run '^TestIPv6EvidenceRollback$'
 )
 ```
 
@@ -133,7 +141,7 @@ GOPROXY=off GOTOOLCHAIN=local go test -mod=readonly -tags byway_ipv6_evidence_fi
   such as time-based lifetime changes. There is no production
   notification/loss recovery or topology incarnation discovery. The
   post-plan check for absent candidate entries is not a coherence
-  protocol; no candidate entries are installed.
+  protocol; no candidate entries are installed by the collector/watch run.
 - Linux reads leave standalone topology, namespace/link incarnation tokens,
   exact-profile placement, M1 absence, clean ownership, reservations and
   mark-path proof unknown. In the positive lab setup the test alone supplies
@@ -151,3 +159,39 @@ GOPROXY=off GOTOOLCHAIN=local go test -mod=readonly -tags byway_ipv6_evidence_fi
   responses, unsupported rule control flow and route forms, tentative
   addresses, route expiry and changed/stale evidence. Parser refusals are
   distinct from ordinary planner refusals; neither yields a plan.
+
+## Exact staging and rollback
+
+All five rollback cases passed in the offline Ubuntu QEMU guest. The
+same serial run passed the 22 replay and ten read-only kernel checks,
+including five watch cases, and ended with `BYWAY_IPV6_EVIDENCE_END rc=0`.
+
+The separate write test consumes a freshly admitted plan. It sends exclusive
+rtnetlink creates, route first: a unicast IPv6 `/128` with the admitted
+scoped gateway, `onlink`, device and preferred source, then a lookup rule
+with the exact destination, all 32 mark bits, `iif lo`, planned priority,
+and table. Each create needs positive ACK and whole-record readback; the
+test compares the header and complete attribute map, including a small,
+explicit set of kernel dump metadata encodings. It does not use the
+admission decoder's normalized route/rule projection for ownership. It
+checks reservation collisions across both families and checks again before
+rollback; a missing, different, or duplicate expected object is not owned.
+
+No-packet kernel lookups check the marked local hit and the unmarked,
+different-destination, combined-mark and non-loopback ingress misses.
+The host-policy fixture for the combined mark has no successful lookup in
+the inverted-mark rule's table; this is not a claim about production merge
+behavior. Rollback removes the rule, verifies it is gone and the route still
+exists, checks the formerly marked hit now falls back, then removes the
+route. The read-only snapshot comparison allows lifetime countdown.
+
+The other cases stage a real route and inject a stop before sending the
+rule; refuse a foreign IPv4 table occupant or foreign IPv6 priority
+while preserving the seeded object; and simulate a lost rule ACK by
+withholding an actual positive ACK from the ownership logic. In the last
+case the matching kernel rule and route remain untouched until namespace
+teardown. This is not a real interrupted ACK event. Ownership depends on
+the positive ACK, full readback and this fixture's controlled single-writer
+epoch, not on tuple equality, protocol origin, or an atomic compare/delete
+primitive. No ownership recovery or protection against general writer
+races is implied.

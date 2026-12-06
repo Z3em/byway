@@ -229,8 +229,9 @@ func TestIPv6EvidenceReplayExpiry(t *testing.T) {
 	})
 }
 
-func TestIPv6EvidenceKernel(t *testing.T) {
-	if os.Getenv("BYWAY_EVIDENCE_NAMESPACE") != "disposable" {
+func evGuard(t *testing.T, optIn string) {
+	t.Helper()
+	if os.Getenv(optIn) != "disposable" {
 		t.Skip("requires explicit disposable network namespace runner")
 	}
 	outer, err := os.Readlink("/proc/self/fd/3")
@@ -259,6 +260,10 @@ func TestIPv6EvidenceKernel(t *testing.T) {
 	if err != nil || evString(a[unix.IFLA_IFNAME]) != "lo" || evOrder.Uint32(lo[8:])&(unix.IFF_LOOPBACK|unix.IFF_UP) != unix.IFF_LOOPBACK {
 		t.Fatal("fixture namespace must start with a down loopback")
 	}
+}
+
+func evFixture(t *testing.T) (ipv6Request, func(*testing.T, ...string) string) {
+	t.Helper()
 	ip := func(t *testing.T, args ...string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -280,6 +285,12 @@ func TestIPv6EvidenceKernel(t *testing.T) {
 		ip(t, af, "rule", "add", "pref", "32764", "table", "main", "suppress_prefixlength", "0")
 		ip(t, af, "rule", "add", "pref", "32765", "not", "fwmark", "0xca6c/0xffffffff", "table", "51820")
 	}
+	return req, ip
+}
+
+func TestIPv6EvidenceKernel(t *testing.T) {
+	evGuard(t, "BYWAY_EVIDENCE_NAMESPACE")
+	req, ip := evFixture(t)
 	collect := func(t *testing.T) ipv6Snapshot {
 		t.Helper()
 		s, err := evCollect(req, "uplink")
