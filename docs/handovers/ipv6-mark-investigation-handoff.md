@@ -53,8 +53,8 @@ uncertainty, propose an isolated test for separate approval.
 Lab sources are tracked on `develop`: `b03f2ac`
 (source-selection lab), `c8ea9db` (real guest hook), `03ff65f` (guarded guest
 comparison, archived as `archive/ipv6-native-bypass`). See the
-[IPv6 lab guide](ipv6-v1.md) and
-[guest fixture README](../scripts/ipv6-sock-create-lab/README.md).
+[IPv6 lab guide](../ipv6-v1.md) and
+[guest fixture README](../../scripts/ipv6-sock-create-lab/README.md).
 
 ## Research questions
 

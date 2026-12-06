@@ -8,6 +8,7 @@ architecture, prerequisites and lifecycle described below are for legacy mode.
 
 Development continues on `develop`. See the [M2 launcher prototype](docs/m2-v1.md)
 and [native IPv6 lab](docs/ipv6-v1.md) for work that is not enabled in the daemon.
+Development handovers and research briefs live in [docs/handovers](docs/handovers/).
 
 ## 🤔 Problem
 

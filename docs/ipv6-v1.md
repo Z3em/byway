@@ -104,7 +104,7 @@ workloads automatically to work around the conflict.
 
 ### Production work still open
 
-- The [independent mark-coexistence handoff](ipv6-mark-investigation-handoff.md)
+- The [independent mark-coexistence handoff](handovers/ipv6-mark-investigation-handoff.md)
   treats the synthetic collision as a parallel production-compatibility
   question, not a blocker for continued isolated prototype development.
 - A cgroup socket-create hook passed the guest prototype, applying the mark
