@@ -6,6 +6,9 @@ The existing configuration selects **legacy mode**. For the opt-in,
 single-uplink IPv4 TCP/UDP policy, see **[M1 v1](docs/m1-v1.md)**. The
 architecture, prerequisites and lifecycle described below are for legacy mode.
 
+Development continues on `develop`. See the [M2 launcher prototype](docs/m2-v1.md)
+and [native IPv6 lab](docs/ipv6-v1.md) for work that is not enabled in the daemon.
+
 ## 🤔 Problem
 
 Your VPN hijacks all routes. Some apps need to go around it.
