@@ -50,7 +50,7 @@ func program(phase string) ([]insn, error) {
 	}
 	readMark := insn{0x61, 0x12, 16, 0} // r2 = *(u32 *)(r1 + 16)
 	switch phase {
-	case "baseline":
+	case "baseline", "lifecycle", "wireguard":
 	case "seed-exact":
 		prefix = store(vpnMark)
 	case "seed-other":

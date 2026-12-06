@@ -102,6 +102,48 @@ opt out and keep the M1 IPv6 behavior. Do not rewrite VPN policy, require
 IPv6-only sockets, relax desktop authorization, add NAT66, or enroll
 workloads automatically to work around the conflict.
 
+### Guest lifecycle and M1 coexistence
+
+The expanded offline guest fixture passed (`BYWAY_IPV6_LIFECYCLE_END rc=0`).
+With real M1 IPv4 routing, nft marking, and SNAT active in the same namespace,
+fresh IPv6 TCP, connected UDP, and unconnected UDP fell back to host policy
+when the fixture withdrew IPv6 eligibility. Removing and restoring the
+direct address and main-table default independently passed, as did
+withdrawing eligibility without changing either prerequisite. Fresh probes
+returned to direct after each reinstall. Native and mapped IPv4 bypass,
+explicit host policy, unmanaged, connected, and link-local controls passed.
+M1 marking and SNAT counters recorded both TCP and UDP, and M1 unpublish
+and BPF detach passed.
+
+On the held sockets, unconnected UDP switched paths; connected UDP timed
+out during withdrawal and reached direct again on recovery. Established
+TCP timed out on the first withdrawal and subsequent samples contained
+stale echoes. Those samples do not establish TCP recovery or migration.
+
+The fixture explicitly withdraws and reinstalls eligibility. It does not
+test detection of asynchronous RA/address or route expiry by a production
+controller.
+
+### Real WireGuard tunnel in the offline guest
+
+The [guest fixture](../scripts/ipv6-sock-create-lab/README.md) also passed
+with real kernel WireGuard endpoints inside the disposable VM. Marked IPv6
+allowlist hits bypassed the tunnel; marked misses and host-policy controls
+reached the tunnel peer. Native and mapped IPv4 controls passed alongside
+real M1 marking and SNAT, with positive TCP and UDP counter deltas.
+
+For both IPv4 and IPv6 outer UDP, tuple-scoped nftables counters confirmed
+that every observed outbound packet had the exact `0xca6c` mark and saved
+it to conntrack. Every counted inbound reply restored that mark. The
+fixture recreated the client tunnel with a new interface and switched outer
+address families; both peers showed fresh handshakes, and the same held
+IPv6 connected UDP socket exchanged traffic before and after the change.
+That is not a guarantee of uninterrupted traffic or TCP migration.
+The injected OR collision still ran as a separate negative control.
+
+This validates the Linux WireGuard fixture, not the installed AmneziaWG
+revision or the workstation’s routing policy.
+
 ### Production work still open
 
 - The [independent mark-coexistence handoff](handovers/ipv6-mark-investigation-handoff.md)
@@ -127,5 +169,5 @@ workloads automatically to work around the conflict.
   evidence of direct Internet reachability.
 - Withdraw eligibility when either the direct default or its usable address
   is lost. Detaching a socket hook does not clear a mark on already-open
-  sockets. Test established flows separately, and do not claim transparent
-  migration or unconditional re-arming of old sockets.
+  sockets. Do not claim transparent migration or unconditional re-arming
+  based on the held-socket observations above.

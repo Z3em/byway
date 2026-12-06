@@ -54,6 +54,7 @@ func TestProgram(t *testing.T) {
 		reads, writes []uint32
 	}{
 		{"baseline", []uint32{0}, []uint32{labMark}},
+		{"lifecycle", []uint32{0}, []uint32{labMark}},
 		{"seed-exact", []uint32{vpnMark}, []uint32{vpnMark}},
 		{"seed-other", []uint32{otherMark}, []uint32{otherMark}},
 		{"replace", []uint32{0}, []uint32{labMark, vpnMark}},
@@ -75,7 +76,7 @@ func TestProgram(t *testing.T) {
 			check(10, 0, tt.reads, tt.writes)
 			check(2, 0, nil, nil)
 			check(2, vpnMark, nil, nil)
-			if tt.phase == "baseline" {
+			if tt.phase == "baseline" || tt.phase == "lifecycle" {
 				for _, mark := range []uint32{vpnMark, otherMark, labMark, labMark | vpnMark, 0xffffffff} {
 					check(10, mark, []uint32{mark}, nil)
 				}

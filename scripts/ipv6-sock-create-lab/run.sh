@@ -16,7 +16,7 @@ guard() {
 }
 guard
 if [[ $# == 0 ]]; then
-    [[ -x $here/loader ]] || die 'Missing offline loader binary (see README).'
+    [[ -x $here/loader && -x $here/m1-fixture ]] || die 'Missing offline fixture binaries (see README).'
     exec 3</proc/self/ns/net
     exec unshare --net bash "$here/run.sh" inner
 fi
@@ -29,15 +29,92 @@ probe() {
     (
         if [[ -n $group ]]; then
             [[ $group =~ ^/sys/fs/cgroup/byway-ipv6-lab\.[[:alnum:]]{6}/(app|host)$ ]]
-            printf '%s\n' "$BASHPID" >"$group/cgroup.procs"
+            # Move the exec'ing process before changing credentials or opening sockets.
+            printf '%s\n' "$BASHPID" >"$group/cgroup.procs" || exit 1
         fi
         exec setpriv --reuid=65534 --regid=65534 --clear-groups --inh-caps=-all \
             --ambient-caps=-all --bounding-set=-all --no-new-privs \
-            python3 -IB "$here/probe.py" "$role" "$phase"
+            python3 -IB "$here/probe.py" "$role" "$phase" "${group:-${app%/*}/control}"
     )
 }
 candidate() {
     ip -6 rule "$1" priority 217 to "$target/128" fwmark "$mark/$mark" lookup 1717
+}
+candidate_route() {
+    ip -6 route "$1" "$target/128" via 2001:db8:10::1 dev direct src 2001:db8:10::2 table 1717
+}
+main_default() {
+    ip -6 route "$1" default via 2001:db8:10::1 dev direct table main
+}
+direct_address() {
+    ip -6 addr "$1" 2001:db8:10::2/64 dev direct "${@:2}"
+}
+withdraw_candidate() {
+    candidate del
+    candidate_route del
+}
+install_candidate() {
+    candidate_route add
+    candidate add
+}
+fresh() {
+    echo "LIFECYCLE fresh stage=$1 eligibility=$2"
+    probe explicit-app "$app" "m1-$2"
+    probe explicit-host-policy "${app%/*}/host" unmarked
+    probe unmanaged '' unmarked
+}
+lifecycle() {
+    # One unprivileged process keeps the same descriptors through all stages.
+    # Its stdout is only the handshake; observations go to the fixture log.
+    coproc HELD { probe held-app "$app" held; }
+    local reader=${HELD[0]} writer=${HELD[1]} pid=$HELD_PID addr_state route_state
+    held_step() {
+        local ack
+        printf '%s\n' "$1" >&"$writer"
+        IFS= read -r -t 10 ack <&"$reader" && [[ $ack == "done $1" ]] ||
+            die "Held probe did not acknowledge $1"
+    }
+    held_step initial
+    fresh initial eligible
+
+    # No automatic eligibility controller: the fixture explicitly withdraws
+    # before perturbing either prerequisite and reinstalls only after restore.
+    withdraw_candidate
+    direct_address del
+    addr_state=$(ip -6 -o addr show dev direct scope global)
+    route_state=$(ip -6 route show table main default)
+    [[ -z $addr_state ]] || die 'Direct global address remains'
+    [[ $route_state == *"via 2001:db8:10::1 dev direct"* ]] ||
+        die 'Address loss also removed direct main default'
+    fresh address-absent fallback
+    held_step address-absent
+    direct_address add nodad
+    install_candidate
+    fresh address-restored eligible
+    held_step address-restored
+
+    withdraw_candidate
+    main_default del
+    route_state=$(ip -6 route show table main default)
+    addr_state=$(ip -6 -o addr show dev direct scope global)
+    [[ -z $route_state ]] || die 'Direct main default remains'
+    [[ $addr_state == *"2001:db8:10::2/64"* ]] ||
+        die 'Default loss also removed direct global address'
+    fresh default-absent fallback
+    held_step default-absent
+    main_default add
+    install_candidate
+    fresh default-restored eligible
+    held_step default-restored
+
+    withdraw_candidate
+    fresh candidate-only-withdrawn fallback
+    held_step candidate-only-withdrawn
+    install_candidate
+    fresh candidate-reinstalled eligible
+    held_step candidate-reinstalled
+    printf 'quit\n' >&"$writer"
+    wait "$pid"
 }
 assert_empty() {
     [[ -z $(cat "$1/cgroup.procs") ]] || die "Socket owners not drained from $1"
@@ -54,12 +131,11 @@ if [[ $# == 3 && $1 == attached ]]; then
             probe explicit-app "$app" baseline
             probe explicit-host-policy "${app%/*}/host" unmarked
             probe unmanaged '' unmarked
-            echo 'Withdrawing candidate eligibility while the guard-only hook is attached.'
-            candidate del
-            ip -6 route del "$target/128" table 1717
-            ip -6 addr del 2001:db8:10::2/64 dev direct
-            probe app-after-withdrawal "$app" withdraw
-            probe unmanaged-after-withdrawal '' unmarked
+            ;;
+        lifecycle) lifecycle ;;
+        wireguard)
+            source "$here/wireguard.sh"
+            wireguard
             ;;
         seed-exact|seed-other|replace|merge)
             probe explicit-app "$app" "$phase"
@@ -72,11 +148,25 @@ if [[ $# == 3 && $1 == attached ]]; then
     exit 0
 fi
 if [[ $# == 2 && $1 == detached ]]; then
-    probe app-after-detach "$2" unmarked
+    app=$2
+    probe app-after-detach "$app" unmarked
     exit 0
 fi
 [[ $# == 1 && $1 == inner ]] || die 'Invalid phase.'
 [[ $(stat -f -c %t /sys/fs/cgroup) == 63677270 ]] || die 'Requires cgroup v2.'
+for helper in ip nft; do
+    command -v "$helper" >/dev/null || die "WG PREFLIGHT missing $helper; use a pre-provisioned offline guest."
+done
+if [[ -x $here/wg-offline ]]; then
+    WG=$here/wg-offline
+else
+    WG=$(command -v wg) || die 'WG PREFLIGHT missing wg; build the ISO with a trusted wg executable or use a pre-provisioned guest.'
+fi
+"$WG" --version || die 'WG PREFLIGHT wg --version failed; provide a guest-compatible executable.'
+export WG
+ip link add wgcheck type wireguard || die 'WG PREFLIGHT kernel WireGuard unavailable.'
+ip link del wgcheck
+echo 'WG PREFLIGHT helper and kernel link checks passed'
 scratch= cg= peer= server=
 discard_notice() {
     echo 'Discard the offline overlay before retrying; do not broaden cleanup.' >&2
@@ -125,7 +215,7 @@ cleanup() {
         discard_notice
         status=1
     fi
-    if [[ -n $scratch ]] && ! { rm -f -- "$scratch/peer.log" && rmdir -- "$scratch"; }; then
+    if [[ -n $scratch ]] && ! { rm -f -- "$scratch/peer.log" "$scratch/wg-peer.log" && rmdir -- "$scratch"; }; then
         discard_notice
         status=1
     fi
@@ -141,7 +231,7 @@ in_control() {
     printf '%s\n' "$BASHPID" >"$cg/control/cgroup.procs" || exit 1
     exec "$@"
 }
-scratch=$(mktemp -d)
+scratch=$(mktemp -d /tmp/byway-ipv6-net.XXXXXX)
 cg=$(mktemp -d /sys/fs/cgroup/byway-ipv6-lab.XXXXXX)
 echo "Fixture cgroups: $cg/{control,app,host}"
 mkdir -- "$cg/control" "$cg/app" "$cg/host"
@@ -171,14 +261,16 @@ for side in direct vpn; do
     pip -4 addr add "$v4prefix.1/24" dev "${side}p"
 done
 ip -6 addr add fe80::2/64 dev vpn nodad
+ip -6 addr add fe80::10/64 dev direct nodad
 pip -6 addr add fe80::1/64 dev vpnp nodad
 pip -6 addr add "$target/128" dev lo nodad
 pip -6 addr add "$other/128" dev lo nodad
 pip -4 addr add 192.0.2.99/32 dev lo
+pip -4 addr add 192.0.2.100/32 dev lo
 # Explicit synthetic fixture defaults; these sysctls are network-namespace local.
 for dev in all direct vpn; do sysctl -qw "net.ipv4.conf.$dev.rp_filter=0"; done
 for dev in all directp vpnp; do in_peer sysctl -qw "net.ipv4.conf.$dev.rp_filter=0"; done
-ip -6 route add default via 2001:db8:10::1 dev direct
+main_default add
 ip -6 route add default via 2001:db8:20::1 dev vpn table 51820
 ip -4 route add default via 203.0.113.1 dev direct
 ip -4 route add default via 198.51.100.1 dev vpn table 51820
@@ -206,8 +298,7 @@ for family in -4 -6; do
     route_check vpn "$family" route get "$dst" mark 0x20
     route_check vpn "$family" route get "$dst" mark "$both"
 done
-ip -6 route add "$target/128" via 2001:db8:10::1 dev direct src 2001:db8:10::2 table 1717
-candidate add
+install_candidate
 ip -6 rule show
 route_check direct -6 route get "$target" mark "$mark"
 route_check direct -6 route get "$target" mark 0x10020
@@ -233,6 +324,14 @@ for phase in seed-exact seed-other replace merge baseline; do
         die "Loader or attached test phase failed: $phase."
     fi
 done
+BYWAY_IPV6_M1_FIXTURE=1 BYWAY_IPV6_FIXTURE_APP="$cg/app" \
+    BYWAY_WG_PEER_PID="$peer" BYWAY_WG_PEER_NS="$peer_ns" BYWAY_WG_SCRATCH="$scratch" \
+    in_control "$here/m1-fixture" '-test.run=^TestIPv6LifecycleFixtureM1$' -test.v & m1=$!
+if ! wait "$m1"; then
+    cat "$scratch/peer.log" >&2
+    [[ ! -f $scratch/wg-peer.log ]] || cat "$scratch/wg-peer.log" >&2
+    die 'M1 coexistence, IPv6 lifecycle or WireGuard phase failed.'
+fi
 in_control bash "$here/run.sh" detached "$cg/app" & detached=$!
 wait "$detached"
 assert_empty "$cg/app"

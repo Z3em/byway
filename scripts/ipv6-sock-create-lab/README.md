@@ -3,7 +3,7 @@
 **Decision.** Test an opt-in cgroup-v2 socket-create eBPF hook with a single
 off-link IPv6 destination. This is a fixed fixture, not a Byway feature or an
 instruction to apply policy to the guest's normal network. It changes no M1/M2
-code, installs nothing, and contacts no real endpoint.
+production code, installs nothing, and contacts no real endpoint.
 
 **Rationale and alternatives.** The socket mark must exist before the first
 lookup to get the intended source without translation. The earlier routing
@@ -15,46 +15,63 @@ NAT66 is a lab comparator only, and connect-only hooks miss unconnected UDP.
 **Guarded follow-up.** The original guest run used unconditional OR and
 exposed a collision with the exact VPN exception in both IP families. This
 revision sets `0x10000` only on a zero `AF_INET6` mark and leaves every
-nonzero mark untouched. The revised fixture still needs an offline guest
-run. It does not change VPN rules, disable mapped sockets, or solve conflicts
+nonzero mark untouched. The lifecycle/coexistence CD requires an offline guest
+run. It does not change the guest's VPN rules, disable mapped sockets, or solve conflicts
 with later mark writers.
 
 ## Build and handoff
 
-For an offline QEMU guest, build the read-only CD using Go and `xorriso`:
+For an offline QEMU guest, build the read-only CD using Go and `xorriso`.
+The build disables module downloads; seed the build machine's module cache
+with the existing `go.mod`/`go.sum` dependencies first if needed.
 
 ```sh
-sh scripts/ipv6-guest-iso.sh /path/to/ipv6-guard.iso
+sh scripts/ipv6-guest-iso.sh /path/to/ipv6-lifecycle.iso
+# If the guest has no wg, explicitly supply a trusted, guest-compatible binary:
+sh scripts/ipv6-guest-iso.sh /path/to/ipv6-lifecycle.iso /usr/bin/wg
 ```
 
-Attach the ISO read-only to the disposable guest. Open **IPV6_GUARD** in
+The optional binary (static or compatible with the guest's loader/libc)
+is copied to the CD, never fetched or installed system-wide. Supply only an
+executable you trust to run as root. The wrapper stages it in its root-owned
+fixture directory, mode `0700`. Without that input the fixture uses guest
+`wg`. It checks `wg --version`, `ip`, `nft`, and creates/deletes a preflight
+kernel WireGuard link **inside the isolated client namespace**. Stop on
+preflight failure; do not install packages or change the guest's normal VPN.
+
+Attach the ISO read-only to the disposable guest. Open **BYWAY_WG** in
 Files, open its actual mount directory in a terminal, and run
 `sudo sh ./run.sh`. `findmnt -t iso9660` shows the path if needed. The
 wrapper copies the fixture to a temporary directory, bounds execution, and
-optionally emits only the fixture log to the guest serial console.
+optionally emits only the fixture log to the guest serial console, framed by
+`BYWAY_IPV6_LIFECYCLE_BEGIN` and `BYWAY_IPV6_LIFECYCLE_END rc=…`.
 
 For manual copying instead:
 
-From the repository root, build a static Linux/amd64 loader without fetching
-modules, then copy only the three runtime files to the disposable guest:
+From the repository root, build the static Linux/amd64 binaries without
+fetching modules, then copy only the five runtime files to the disposable guest:
 
 ```sh
 fixture=scripts/ipv6-sock-create-lab
 bundle=$(mktemp -d /tmp/opencode/byway-ipv6-bundle.XXXXXX)
-GO111MODULE=off CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+GO111MODULE=off GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -o "$bundle/loader" "$fixture/loader.go"
-cp "$fixture/run.sh" "$fixture/probe.py" "$bundle/"
+GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go test -mod=readonly -tags byway_ipv6_lifecycle_fixture -trimpath -c -o "$bundle/m1-fixture" .
+cp "$fixture/run.sh" "$fixture/probe.py" "$fixture/wireguard.sh" "$bundle/"
 chmod 755 "$bundle"
 ```
 
 In the authorized disposable Ubuntu 26.04 QEMU/KVM overlay, use an existing
-root shell. Place the three files in a directory traversable by UID 65534,
+root shell. Place the files in a root-owned directory traversable by UID 65534,
 under a traversable parent (e.g. `/tmp`), with the scripts readable and
-loader executable. No network connection is required. Existing guest tools:
+binaries executable. No network connection is required. Existing guest tools:
 Bash, Python 3, iproute2, procps `sysctl`, util-linux (`unshare`, `nsenter`,
 `setpriv`), coreutils, and `systemd-detect-virt`. The guest kernel needs IPv6,
 veth, policy routing, cgroup v2 with write access, and privileged cgroup eBPF
-program and link support. Do not install dependencies or relax security
+program and link support, plus M1's IPv4 nftables/conntrack, socket cgroupv2
+and socket-owned nft table support, plus kernel WireGuard, `wg` and `nft`.
+Do not install dependencies or relax security
 settings if checks fail; capture stderr and stop.
 
 ```sh
@@ -84,9 +101,9 @@ program type. The runner waits for close before beginning the next phase.
   link-local address all retain their expected route and peer ingress/source.
   One unconnected UDP socket alternates between the selected and other
   off-link destinations.
-- Native IPv4 TCP/UDP (including `sendto`) use the host path with mark zero.
-  Mapped IPv4 probes use that same path with an observable socket mark
-  (`0x10000`), since creation only sees `AF_INET6`.
+- Without M1 in the baseline, native IPv4 TCP/UDP (including `sendto`) use
+  the host path with mark zero. Mapped IPv4 probes use that same path with
+  an observable socket mark (`0x10000`), since creation only sees `AF_INET6`.
 - Both families have an exact inverted `not fwmark 0xca6c/0xffffffff` rule.
   Off-allowlist route lookups check zero, the fixture bit, an unrelated
   mark, the exact exception, and the combination. The candidate itself
@@ -109,21 +126,77 @@ program type. The runner waits for close before beginning the next phase.
   | Replace after guard | `0xca6c` | Direct by host default | Direct by host default |
   | Merge after guard | `0x1ca6c` | Direct by candidate rule | VPN (exception missed) |
 
-- Remove the candidate rule, route and direct IPv6 address while attached.
-  Fresh marked and unmarked probes then follow host policy. Verify fixture groups are
-  drained, close the owned link, re-enter the same app cgroup with fresh
-  sockets, and verify zero marks and host routing.
+- While the guard is attached, withdraw the candidate rule and route,
+  remove the direct global IPv6 address (keep the main default), and check
+  fresh fallback. Restore the address and reinstall the candidate to check
+  recovery. Repeat with the direct IPv6 main default removed instead (keep
+  the direct address). Finally withdraw/reinstall the candidate alone with
+  both prerequisites present. This ordering tests explicit fixture-driven
+  eligibility transitions, not automatic detection or kernel invalidation.
+  At each stage, fresh app, explicit host-policy and unmanaged probes must
+  agree with their expected path/source, including the other off-link,
+  connected and scoped link-local destinations.
+- A separate app process keeps one native IPv6 TCP, connected UDP and
+  unconnected UDP socket across these transitions. `LIFECYCLE held` results
+  report the local tuple and the peer's datagram ingress/source, TCP
+  **original accept** interface/source on a successful exchange, or an
+  error. TCP echo success is not a new ingress measurement or evidence of
+  migration. Held outcomes after opening do not substitute for or alter
+  the mandatory `LIFECYCLE fresh` assertions.
+- Across the lifecycle and real WireGuard phases, the tagged Go test binary invokes the real
+  M1 routing and nft publication/SNAT transaction in the same client
+  namespace, using the production socket-cgroup match at the fixture app
+  group's depth (2). No daemon enrollment, config watcher or legacy mode
+  runs. The same app tests use direct IPv4 for native/mapped TCP and both
+  UDP modes, with the direct peer source; the host sibling, unmanaged
+  probes, and app IPv4 passthrough destination keep VPN path/source.
+  Require nonzero M1 marking and SNAT counters for both protocols. This
+  IPv4-only policy does not NAT IPv6.
+- After the synthetic matrix, the same M1 publication remains active while
+  a separate loader invocation attaches the identical guarded socket-create
+  program. Replace the synthetic VPN defaults with real kernel WireGuard in
+  both inner families. `WG PROBE` runs TCP, connected UDP and `sendto` in each
+  app/host-policy/unmanaged role. The app allowlist hit reports `directp`;
+  the marked miss and both controls report `wgpeer`, with their corresponding
+  direct or tunnel source. Native and mapped app IPv4 use M1 direct to
+  `192.0.2.99`, but tunnel to the M1 passthrough `192.0.2.100`; both control
+  roles tunnel to both destinations. `SO_MARK` is asserted independently.
+- `WG MARKS` snapshots named nft counters for the exact synthetic outer UDP
+  tuples: POSTROUTING on the client observes the exact `0xca6c` skb mark
+  and saves it to conntrack. PREROUTING observes the reply direction with that
+  ct mark and a zero skb mark before restoring the exact mark. All matching
+  packets must agree with the corresponding exact-mark counts, and both
+  directions must be nonzero. These are tuple-scoped wg-quick-style
+  save/restore rules, not a run of `wg-quick` or a claim about its whole ruleset.
+- `WG RECONNECT` deletes the client tunnel and makes the off-allowlist route
+  unreachable. Recreate it with a new interface index, ephemeral client
+  key and UDP source port, switching from an off-link IPv4 underlay endpoint
+  to an off-link IPv6 endpoint. `WG SESSION` and `WG HANDSHAKE` must show
+  zero then nonzero latest-handshake timestamps on **both** peers in each
+  phase. `WG HELD` requires a connected marked IPv6 UDP socket to exchange
+  a different token in each phase, without reopening or changing its local
+  tuple. This exercises reuse after route cache invalidation, not UDP delivery
+  during downtime or TCP migration. Keys stay in fixture process memory and
+  pipes, and no key material appears in the log.
+- `WG PASS` follows baseline route restoration. Then drain probe groups,
+  close the owned BPF link, unpublish M1, and verify zero marks and synthetic
+  host routing in the same app group with fresh sockets. Require the final
+  `BYWAY_IPV6_LIFECYCLE_END rc=0` serial frame as well as `WG PASS`.
 
 **Risks and limits.** This only exercises a synthetic, known RPDB. The
 mark is socket-wide, including mapped IPv4 and out-of-scope traffic. Other
 mark users, inverted selectors, preexisting BPF hooks, source exceptions,
 and security policy can invalidate the result. Treat incompatible mark
 composition as a production opt-out, not a request to rewrite VPN policy.
+The WireGuard phase does not test OpenConnect, AmneziaWG, endpoint discovery,
+forwarding, real VPN admission, or a real mark collision; the OR negative
+remains an injected baseline test.
 The guard cannot prevent later merge writers or certify arbitrary hook order.
 Privileged load or attachment
 failures are surfaced (including verifier output on load failure). There is
-no monitoring of real route/address expiry, RA polling, rearming, or test
-of migration for established flows; withdrawal is manual. No assurance of
+no monitoring of real route/address expiry, RA polling or automatic rearming;
+withdrawal is manual and the held observations do not promise established
+flow migration. No assurance of
 physical egress, general VPN neutrality, or VPN-only fallback.
 
 **Rollback.** On normal completion, the loader closes its unpinned link
