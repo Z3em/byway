@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -257,11 +259,15 @@ func TestIPv6EvidenceKernel(t *testing.T) {
 	if err != nil || evString(a[unix.IFLA_IFNAME]) != "lo" || evOrder.Uint32(lo[8:])&(unix.IFF_LOOPBACK|unix.IFF_UP) != unix.IFF_LOOPBACK {
 		t.Fatal("fixture namespace must start with a down loopback")
 	}
-	ip := func(t *testing.T, args ...string) {
+	ip := func(t *testing.T, args ...string) string {
 		t.Helper()
-		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "ip", args...).CombinedOutput()
+		if err != nil {
 			t.Fatalf("ip %v: %v: %s", args, err, out)
 		}
+		return string(out)
 	}
 	req, _, _ := ipv6PlanFixture()
 	ip(t, "link", "add", "uplink", "type", "dummy")
@@ -356,12 +362,125 @@ func TestIPv6EvidenceKernel(t *testing.T) {
 		t.Cleanup(func() { ip(t, "-6", "route", "del", "throw", "2001:db8:20::/64", "table", "9000") })
 		parseRefusal(t, "unsupported route type 9")
 	})
+	address := func(t *testing.T, preferred string) {
+		ip(t, "-6", "addr", "change", "2400::2/64", "dev", "uplink", "nodad", "preferred_lft", preferred, "valid_lft", "90")
+	}
+	delDefault := func(t *testing.T) {
+		ip(t, "-6", "route", "del", "default", "via", "fe80::1", "dev", "uplink")
+	}
+	addDefault := func(t *testing.T) {
+		ip(t, "-6", "route", "add", "default", "via", "fe80::1", "dev", "uplink", "expires", "50")
+	}
+	rule := func(t *testing.T, op string) {
+		ip(t, "-6", "rule", op, "pref", "32765", "not", "fwmark", "0xca6c/0xffffffff", "table", "51820")
+	}
+	checkLookup := func(t *testing.T) {
+		t.Helper()
+		fields := strings.Fields(ip(t, "-6", "route", "get", req.Destination.String(), "mark", "0xca6c"))
+		for _, pair := range [][2]string{{"via", "fe80::1"}, {"dev", "uplink"}, {"src", "2400::2"}} {
+			i := slices.Index(fields, pair[0])
+			if i < 0 || i+1 >= len(fields) || fields[i+1] != pair[1] {
+				t.Fatalf("unexpected host-policy lookup (no packet sent): %v", fields)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name            string
+		checkpoint      evQuery
+		mutate, restore func(*testing.T)
+		event           evWatchChange
+	}{
+		{"watch address change", evQueries[1], func(t *testing.T) { address(t, "0") }, func(t *testing.T) { address(t, "60") }, unix.RTM_NEWADDR},
+		{"watch default route deletion", evQueries[2], delDefault, addDefault, unix.RTM_DELROUTE},
+		{"watch RPDB rule deletion", evQueries[4], func(t *testing.T) { rule(t, "del") }, func(t *testing.T) { rule(t, "add") }, unix.RTM_DELRULE},
+		{"watch default route change and revert", evQueries[2], func(t *testing.T) { delDefault(t); addDefault(t) }, nil, unix.RTM_DELROUTE},
+		{"watch injected ENOBUFS", evQuery{}, nil, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkLookup(t)
+			before := collect(t)
+			evRequirePlan(t, req, evFixtureAssertions(before, req), time.Now(), ipv6Admitted)
+			mutated := false
+			recv := evRecvWatch
+			if tc.mutate == nil {
+				recv = func(int, []byte) (int, int, unix.Sockaddr, error) {
+					return 0, 0, nil, unix.ENOBUFS // injected at the watch read boundary, not a kernel error
+				}
+			}
+			bad, err := evCollectWatched(req, "uplink", func(i, watchFD int) {
+				if evQueries[i] == tc.checkpoint {
+					tc.mutate(t) // synchronous kernel operation before next GET
+					mutated = true
+					// Prove notification readiness in this synchronized test
+					// without consuming it or assuming cross-socket ordering.
+					fds := []unix.PollFd{{Fd: int32(watchFD), Events: unix.POLLIN}}
+					if n, err := unix.Poll(fds, 500); err != nil || n != 1 || fds[0].Revents != unix.POLLIN {
+						t.Fatalf("watch not ready after fixture mutation: events=%#x err=%v", fds[0].Revents, err)
+					}
+				}
+			}, recv)
+			rejectedAt := time.Now()
+			if tc.mutate == nil {
+				if !errors.Is(err, unix.ENOBUFS) {
+					t.Fatalf("expected injected watch loss: %v", err)
+				}
+			} else if !mutated || !errors.Is(err, tc.event) {
+				t.Fatalf("expected real inter-dump %v: %v", tc.event, err)
+			}
+			if !reflect.DeepEqual(bad, ipv6Snapshot{}) {
+				t.Fatalf("watch refusal returned evidence: %+v", bad)
+			}
+			// Even if handed to the offline planner with fixture assertions,
+			// the failed capture cannot supply intents or reuse prior facts.
+			evRequirePlan(t, req, evFixtureAssertions(bad, req), time.Now(), ipv6Incomplete)
+			if tc.restore != nil {
+				tc.restore(t)
+			}
+			checkLookup(t)
+			fresh := collect(t)
+			if !fresh.ObservedAt.After(rejectedAt) {
+				t.Fatal("recovery requires a new capture epoch")
+			}
+			evRequireRestored(t, before, fresh)
+			evRequirePlan(t, req, evFixtureAssertions(fresh, req), time.Now(), ipv6Admitted)
+			t.Logf("%v; zero snapshot/intents; restored lookup and fresh watch admitted offline", err)
+		})
+	}
 	t.Run("deprecated address", func(t *testing.T) {
-		ip(t, "-6", "addr", "change", "2400::2/64", "dev", "uplink", "nodad", "preferred_lft", "0", "valid_lft", "90")
+		address(t, "0")
 		s := collect(t)
 		if len(s.Addresses) != 1 || s.Addresses[0].Preferred != ipv6No {
 			t.Fatalf("deprecated address not decoded: %+v", s.Addresses)
 		}
 		evRequirePlan(t, req, evFixtureAssertions(s, req), time.Now(), ipv6Source)
 	})
+}
+
+func evRequireRestored(t *testing.T, before, after ipv6Snapshot) {
+	t.Helper()
+	// Compare decoded fixture facts, allowing natural lifetime countdown
+	// and reordered routes after reinsert. The planner still checks deadlines.
+	routes := func(rs []ipv6RouteFact) map[ipv6RouteFact]int {
+		m := make(map[ipv6RouteFact]int)
+		for _, r := range rs {
+			r.Lifetime.Until = time.Time{}
+			m[r]++
+		}
+		return m
+	}
+	addresses := func(as []ipv6Address) []ipv6Address {
+		as = slices.Clone(as)
+		for i := range as {
+			as[i].Preference.Until = time.Time{}
+			as[i].Valid.Until = time.Time{}
+		}
+		return as
+	}
+	if before.IfIndex != after.IfIndex || before.Up != after.Up || before.Carrier != after.Carrier ||
+		!slices.Equal(addresses(before.Addresses), addresses(after.Addresses)) ||
+		!reflect.DeepEqual(routes(before.Routes6), routes(after.Routes6)) ||
+		!slices.Equal(before.OccupiedTables4, after.OccupiedTables4) ||
+		!slices.Equal(before.Rules4, after.Rules4) || !slices.Equal(before.Rules6, after.Rules6) {
+		t.Fatal("fixture routing facts not restored")
+	}
 }

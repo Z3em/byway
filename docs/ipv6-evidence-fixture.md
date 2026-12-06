@@ -5,9 +5,9 @@ them to the offline v1 planner. It does not configure Byway, attach a hook,
 install the returned intents, create a WireGuard device, probe a destination
 or send test traffic. It is not a trusted production evidence producer.
 
-## Verified result
+## Baseline and extended run
 
-The read-only CD suite passed in the offline Ubuntu QEMU guest
+The preceding read-only CD suite passed in the offline Ubuntu QEMU guest
 (`BYWAY_IPV6_EVIDENCE_END rc=0`). All 22 replay subtests and the five
 live-kernel cases passed. The positive case produced one `/128` route
 intent via the scoped link-local gateway and one exact-mark local-output
@@ -16,6 +16,19 @@ The live negative cases covered IPv4 table occupancy introduced after
 the initial capture, a compound policy selector, an IPv6 throw route,
 and a deprecated address. The replay cases also covered interrupted,
 truncated, unknown, and ambiguous expiry evidence.
+
+The extended CD keeps those cases and adds five watch refusal/recovery
+cases to the same automatic run. These exercise a real IPv6 address
+preference change, default deletion, IPv6 RPDB rule deletion, and default
+delete/re-add between dumps, plus **injected** `ENOBUFS` at the watch read
+boundary (not an induced kernel overflow). Each rejects with a zero
+snapshot and zero intents. The test restores the fixture, checks the
+original scoped gateway/device/source with a kernel route lookup (no
+packets sent), compares restored routing facts ignoring countdown and
+route ordering, and admits only from a new stable watch/capture. The
+extended CD passed in the offline Ubuntu QEMU guest with 22/22 replay,
+10/10 kernel, and 5/5 watch subtests (included in the kernel count);
+the serial frame ended with `BYWAY_IPV6_EVIDENCE_END rc=0`.
 
 ## Run
 
@@ -42,10 +55,19 @@ QEMU/KVM, and a non-root sudo caller. It pins the outer namespace on FD 3 and
 starts a bounded run inside `unshare --net`. The kernel test checks for a
 different namespace and a single down loopback before fixture setup. Only
 temporary fixture links, addresses, routes and rules are written in that
-namespace. Once its process exits, those objects go away. The result is
-tagged `BYWAY_IPV6_EVIDENCE_END rc=<status>`; if `/dev/ttyS0` is present the
-synthetic test log is also framed by `BYWAY_IPV6_EVIDENCE_BEGIN` and the end
-tag on serial. Discard the guest overlay if interrupted.
+namespace. Once its process exits, those objects go away. A passing run
+prints both:
+
+```text
+BYWAY_IPV6_EVIDENCE_ASSERTIONS replay=22/22 kernel=10/10 watch=5/5
+BYWAY_IPV6_EVIDENCE_END rc=0
+```
+
+Counts are passing leaf subtests (watch is a subset of kernel), not
+individual Go assertion statements; a count mismatch fails the run.
+If `/dev/ttyS0` is present the synthetic test log and counts are also framed
+by `BYWAY_IPV6_EVIDENCE_BEGIN` and the end tag on serial. Discard the guest
+overlay if interrupted.
 
 Replay tests need no namespace privileges. An explicitly authorized
 unprivileged Linux host can also run the kernel tests **in a new user and
@@ -62,7 +84,7 @@ GOPROXY=off GOTOOLCHAIN=local go test -mod=readonly -tags byway_ipv6_evidence_fi
 
 ## What is and is not evidence
 
-- The collector sends only unicast `RTM_GET*` dumps: links (selected link's
+- The collector sends only unicast `RTM_GET*` requests: links (selected link's
   administrative and carrier state), IPv6 addresses (selected link), all
   IPv6 FIB routes, IPv4 route table occupancy, and both families' rules.
   Known link metadata envelopes (including protocol settings and driver
@@ -91,12 +113,27 @@ GOPROXY=off GOTOOLCHAIN=local go test -mod=readonly -tags byway_ipv6_evidence_fi
   may therefore get an ordinary planner refusal. The positive fixture has
   finite lifetimes for both its default and explicit link-scope proof.
   No timestamps are regenerated during replay.
-- The fixture is quiescent apart from its kernel timers during each capture;
-  mutations in negative cases are made between captures. These are separate
-  dumps with **no atomicity, production notification/loss recovery, topology
-  incarnation discovery or protection against concurrent changes**. The
-  post-plan re-read checks for absent candidate entries; it is not a
-  coherence protocol.
+- Each capture opens a new nonblocking rtnetlink multicast watch before the
+  first dump: links, IPv6 addresses, and IPv4/IPv6 routes and rules. After
+  the last dump and decode, only an empty watch read (`EAGAIN`) allows
+  the parser result through. A single queued datagram vetoes the capture
+  even for unrelated objects in those groups. Malformed/truncated or
+  unexpected datagrams, receive errors (including `ENOBUFS`), and
+  subscription errors also veto it. Notification payloads do not supply
+  routing facts. The attempt closes its watch without draining later
+  messages or reusing an earlier snapshot.
+- The new kernel cases issue each mutation after a named dump completed,
+  await watch readability with a bounded poll without consuming the
+  event, and resume the remaining dumps. They only demonstrate rejection
+  and recovery under those synchronized test conditions. **No atomic
+  coherence claim:** dump replies and multicast are on different
+  sockets; an empty watch read is not an ordering barrier. An event may
+  arrive after that check, including in the observation-to-use window.
+  Silence also does not prove complete coverage of all state changes,
+  such as time-based lifetime changes. There is no production
+  notification/loss recovery or topology incarnation discovery. The
+  post-plan check for absent candidate entries is not a coherence
+  protocol; no candidate entries are installed.
 - Linux reads leave standalone topology, namespace/link incarnation tokens,
   exact-profile placement, M1 absence, clean ownership, reservations and
   mark-path proof unknown. In the positive lab setup the test alone supplies

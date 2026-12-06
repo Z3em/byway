@@ -29,6 +29,22 @@ rc=0
 env -i PATH="$PATH" BYWAY_EVIDENCE_NAMESPACE=disposable \
     timeout --signal=TERM --kill-after=4s 40s unshare --net -- \
     "$media/evidence.test" -test.v -test.timeout=30s -test.run '^TestIPv6Evidence' >"$work/evidence.log" 2>&1 || rc=$?
+counts=$(awk '
+    $1 == "---" && $2 == "PASS:" && $3 ~ /^TestIPv6EvidenceReplay[^/]*\// { replay++ }
+    $1 == "---" && $2 == "PASS:" && $3 ~ /^TestIPv6EvidenceKernel\// { kernel++ }
+    $1 == "---" && $2 == "PASS:" && $3 ~ /^TestIPv6EvidenceKernel\/watch_/ { watch++ }
+    END { printf "%d %d %d\n", replay, kernel, watch }
+' "$work/evidence.log")
+if [ "$rc" -eq 0 ] && [ "$counts" != "22 10 5" ]; then
+    echo "Missing or unexpected fixture subtest results." >>"$work/evidence.log"
+    rc=1
+fi
+# Counts are for passing leaf subtests; watch is a subset of kernel.
+read -r replay kernel watch <<EOF
+$counts
+EOF
+printf 'BYWAY_IPV6_EVIDENCE_ASSERTIONS replay=%s/22 kernel=%s/10 watch=%s/5\n' \
+    "$replay" "$kernel" "$watch" >>"$work/evidence.log"
 cat -- "$work/evidence.log"
 printf 'BYWAY_IPV6_EVIDENCE_END rc=%s\n' "$rc"
 if [ -c /dev/ttyS0 ]; then

@@ -15,9 +15,9 @@ import (
 
 var evOrder = binary.NativeEndian
 
-// Deliberately fixture-only. Each request uses a fresh unicast netlink socket,
-// no multicast subscriptions, and no mutations. These are sequential dumps,
-// not atomic and not a production observer.
+// Deliberately fixture-only. Each request uses a fresh unicast netlink socket.
+// A separate multicast socket can veto the result; these sequential dumps
+// are not atomic and this is not a production observer.
 type evQuery struct {
 	get, reply uint16
 	family     byte
@@ -152,19 +152,97 @@ func evReadDump(q evQuery) (evDump, error) {
 }
 
 func evCollect(req ipv6Request, link string) (ipv6Snapshot, error) {
+	return evCollectWatched(req, link, nil, evRecvWatch)
+}
+
+// Each attempt starts with a new subscription. Never drain it before the
+// final check or reuse a socket/snapshot after change or loss.
+func evCollectWatched(req ipv6Request, link string, afterDump func(int, int), recv evWatchRecv) (ipv6Snapshot, error) {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, unix.NETLINK_ROUTE)
+	if err != nil {
+		return ipv6Snapshot{}, fmt.Errorf("watch socket: %w", err)
+	}
+	defer unix.Close(fd)
+	if err := unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return ipv6Snapshot{}, fmt.Errorf("watch bind: %w", err)
+	}
+	for _, group := range []int{unix.RTNLGRP_LINK, unix.RTNLGRP_IPV6_IFADDR,
+		unix.RTNLGRP_IPV4_ROUTE, unix.RTNLGRP_IPV6_ROUTE, unix.RTNLGRP_IPV4_RULE, unix.RTNLGRP_IPV6_RULE} {
+		if err := unix.SetsockoptInt(fd, unix.SOL_NETLINK, unix.NETLINK_ADD_MEMBERSHIP, group); err != nil {
+			return ipv6Snapshot{}, fmt.Errorf("watch subscribe %d: %w", group, err)
+		}
+	}
 	var tr evTrace
-	for _, q := range evQueries {
+	for i, q := range evQueries {
 		d, err := evReadDump(q)
 		if err != nil {
 			return ipv6Snapshot{}, fmt.Errorf("GET %d/%d: %w", q.get, q.family, err)
 		}
 		tr.dumps = append(tr.dumps, d)
+		if afterDump != nil {
+			afterDump(i, fd)
+		}
 		if time.Since(tr.dumps[0].start) >= evMaxAge {
 			return ipv6Snapshot{}, fmt.Errorf("capture exceeded budget")
 		}
 	}
 	tr.end = time.Now()
-	return evDecode(req, link, tr)
+	s, decodeErr := evDecode(req, link, tr)
+	if err := evCheckWatch(fd, recv); err != nil {
+		return ipv6Snapshot{}, err
+	}
+	if time.Since(tr.dumps[0].start) >= evMaxAge {
+		return ipv6Snapshot{}, fmt.Errorf("capture exceeded budget")
+	}
+	return s, decodeErr
+}
+
+type evWatchRecv func(int, []byte) (int, int, unix.Sockaddr, error)
+
+func evRecvWatch(fd int, buf []byte) (int, int, unix.Sockaddr, error) {
+	n, _, flags, src, err := unix.Recvmsg(fd, buf, nil, 0)
+	return n, flags, src, err
+}
+
+type evWatchChange uint16
+
+func (e evWatchChange) Error() string { return fmt.Sprintf("watch notification RTM type %d", e) }
+
+// Only an empty queue allows the attempt to proceed. No notification
+// payload is trusted or interpreted as routing facts. One datagram is enough
+// to veto; close the socket to discard the rest rather than drain endlessly.
+// EAGAIN is not a cross-socket barrier, and later events can be missed.
+func evCheckWatch(fd int, recv evWatchRecv) error {
+	buf := make([]byte, evMaxPacket)
+	n, flags, src, err := recv(fd, buf)
+	if err == unix.EAGAIN {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("watch receive: %w", err) // includes ENOBUFS
+	}
+	a, ok := src.(*unix.SockaddrNetlink)
+	if !ok || a.Pid != 0 || a.Groups == 0 || flags != 0 || n < 16 || n > len(buf) {
+		return fmt.Errorf("watch malformed datagram")
+	}
+	first := evWatchChange(evOrder.Uint16(buf[4:]))
+	for b := buf[:n]; len(b) != 0; {
+		if len(b) < 16 {
+			return fmt.Errorf("watch short header")
+		}
+		size := int(evOrder.Uint32(b))
+		if size < 16 || size > len(b) || evAlign(size) > len(b) {
+			return fmt.Errorf("watch invalid message length")
+		}
+		switch evOrder.Uint16(b[4:]) {
+		case unix.RTM_NEWLINK, unix.RTM_DELLINK, unix.RTM_NEWADDR, unix.RTM_DELADDR,
+			unix.RTM_NEWROUTE, unix.RTM_DELROUTE, unix.RTM_NEWRULE, unix.RTM_DELRULE:
+		default:
+			return fmt.Errorf("watch unexpected message type %d", evOrder.Uint16(b[4:]))
+		}
+		b = b[evAlign(size):]
+	}
+	return first
 }
 
 type evAttrs map[uint16][]byte
