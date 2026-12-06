@@ -120,9 +120,17 @@ out during withdrawal and reached direct again on recovery. Established
 TCP timed out on the first withdrawal and subsequent samples contained
 stale echoes. Those samples do not establish TCP recovery or migration.
 
-The fixture explicitly withdraws and reinstalls eligibility. It does not
-test detection of asynchronous RA/address or route expiry by a production
-controller.
+The [offline guest's automatic-expiry phase](../scripts/ipv6-sock-create-lab/README.md)
+also passed. Real kernel timers independently expired the direct address
+and main-table default while the other prerequisite remained usable. A
+fixture-owned observer withdrew and restored eligibility; fresh TCP and
+both UDP modes followed host policy on withdrawal and returned to direct
+after recovery. M1 IPv4 and host-policy controls passed, as did observer
+cleanup, BPF detach, and the WireGuard regression in the same run.
+The four measured last-old-snapshot-to-policy intervals were 107–111 ms
+against the fixture's two-second bound. The test only asserts fresh flows
+after observation, uses no Router Advertisements, and does not validate
+a production controller.
 
 ### Real WireGuard tunnel in the offline guest
 

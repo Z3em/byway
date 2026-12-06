@@ -78,7 +78,7 @@ func TestIPv6LifecycleFixtureM1(t *testing.T) {
 	ns := os.NewFile(3, "outer-netns")
 	defer ns.Close()
 	previous := make(map[string][2]uint64)
-	for _, phase := range []string{"lifecycle", "wireguard"} {
+	for _, phase := range []string{"lifecycle", "wireguard", "automatic-expiry"} {
 		child := exec.Command("./loader", app, "./run.sh", phase)
 		child.ExtraFiles = []*os.File{ns}
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr

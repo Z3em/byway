@@ -49,7 +49,7 @@ optionally emits only the fixture log to the guest serial console, framed by
 For manual copying instead:
 
 From the repository root, build the static Linux/amd64 binaries without
-fetching modules, then copy only the five runtime files to the disposable guest:
+fetching modules, then copy only the six runtime files to the disposable guest:
 
 ```sh
 fixture=scripts/ipv6-sock-create-lab
@@ -58,7 +58,7 @@ GO111MODULE=off GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=am
   go build -trimpath -o "$bundle/loader" "$fixture/loader.go"
 GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go test -mod=readonly -tags byway_ipv6_lifecycle_fixture -trimpath -c -o "$bundle/m1-fixture" .
-cp "$fixture/run.sh" "$fixture/probe.py" "$fixture/wireguard.sh" "$bundle/"
+cp "$fixture/run.sh" "$fixture/probe.py" "$fixture/wireguard.sh" "$fixture/expiry.py" "$bundle/"
 chmod 755 "$bundle"
 ```
 
@@ -143,7 +143,7 @@ program type. The runner waits for close before beginning the next phase.
   error. TCP echo success is not a new ingress measurement or evidence of
   migration. Held outcomes after opening do not substitute for or alter
   the mandatory `LIFECYCLE fresh` assertions.
-- Across the lifecycle and real WireGuard phases, the tagged Go test binary invokes the real
+- Across the lifecycle, real WireGuard and automatic expiry phases, the tagged Go test binary invokes the real
   M1 routing and nft publication/SNAT transaction in the same client
   namespace, using the production socket-cgroup match at the fixture app
   group's depth (2). No daemon enrollment, config watcher or legacy mode
@@ -178,10 +178,32 @@ program type. The runner waits for close before beginning the next phase.
   tuple. This exercises reuse after route cache invalidation, not UDP delivery
   during downtime or TCP migration. Keys stay in fixture process memory and
   pipes, and no key material appears in the log.
-- `WG PASS` follows baseline route restoration. Then drain probe groups,
-  close the owned BPF link, unpublish M1, and verify zero marks and synthetic
-  host routing in the same app group with fresh sockets. Require the final
-  `BYWAY_IPV6_LIFECYCLE_END rc=0` serial frame as well as `WG PASS`.
+- `WG PASS` follows baseline route restoration. After that loader closes its
+  link, the separately labeled `EXPIRY BEGIN` phase attaches the same guard.
+  The driver releases the old candidate policy before starting an observer;
+  only the observer writes that policy from then on. It polls snapshots at
+  100 ms intervals after each reconciliation. It requires the synthetic
+  direct address and a usable direct main-table default before publishing
+  the marked `/128` rule and route. The driver arms a 4-second kernel address
+  `valid_lft`, waits for address-only loss, and restores the address. It then
+  arms a 4-second main-default `expires` timer, waits for route-only loss,
+  and restores the default. Neither loss is driven by an explicit delete.
+  The exact host exception mark and an off-allowlist lookup distinguish
+  a usable main default from an expired entry still visible in a route dump.
+- After each observer acknowledgement (including initial publication), run
+  the same fresh TCP, connected UDP and `sendto` app/host-policy/unmanaged
+  matrix as in the manual lifecycle, including M1 and connected/link-local
+  controls. The app allowlist hit must alternate direct → host → direct →
+  host → direct. M1 counter deltas are required for this phase independently.
+  The observer reports snapshot-to-policy time and a conservative interval
+  from the start of the last old-state sample to policy application; the
+  latter must be at most 2 seconds. It does not measure the exact instant
+  of kernel invalidation. On completion or phase failure, the driver stops
+  and joins the observer, which removes and verifies its candidate state.
+- Require `EXPIRY observer cleaned`, `EXPIRY PASS`, `WG PASS`, and the final
+  `BYWAY_IPV6_LIFECYCLE_END rc=0` serial frame. The final checks drain probe
+  groups, close the owned BPF link, unpublish M1, and verify zero marks and
+  synthetic host routing in the same app group with fresh sockets.
 
 **Risks and limits.** This only exercises a synthetic, known RPDB. The
 mark is socket-wide, including mapped IPv4 and out-of-scope traffic. Other
@@ -194,9 +216,11 @@ remains an injected baseline test.
 The guard cannot prevent later merge writers or certify arbitrary hook order.
 Privileged load or attachment
 failures are surfaced (including verifier output on load failure). There is
-no monitoring of real route/address expiry, RA polling or automatic rearming;
-withdrawal is manual and the held observations do not promise established
-flow migration. No assurance of
+no assertion about traffic before the observer acknowledges policy. The
+expiry phase uses real kernel timers, not an actual RA, and its split
+snapshots do not establish atomicity or production race semantics. It is
+not a production controller design. The held observations are limited to
+the earlier manual phase and do not promise established flow migration. No assurance of
 physical egress, general VPN neutrality, or VPN-only fallback.
 
 **Rollback.** On normal completion, the loader closes its unpinned link

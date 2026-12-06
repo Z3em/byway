@@ -29,13 +29,14 @@ cd "$repo"
 fixture=scripts/ipv6-sock-create-lab
 umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/byway-ipv6-iso.XXXXXX")
-trap 'rm -f -- "$work/image" "$work/cd/loader" "$work/cd/m1-fixture" "$work/cd/probe.py" "$work/cd/wireguard.sh" "$work/cd/wg-offline" "$work/cd/lab.sh" "$work/cd/run.sh"; rmdir -- "$work/cd" "$work"' EXIT
+trap 'rm -f -- "$work/image" "$work/cd/loader" "$work/cd/m1-fixture" "$work/cd/probe.py" "$work/cd/expiry.py" "$work/cd/wireguard.sh" "$work/cd/wg-offline" "$work/cd/lab.sh" "$work/cd/run.sh"; rmdir -- "$work/cd" "$work"' EXIT
 mkdir -- "$work/cd"
 GO111MODULE=off GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath -o "$work/cd/loader" "$fixture/loader.go"
 GO111MODULE=on GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go test -mod=readonly -tags byway_ipv6_lifecycle_fixture -trimpath -c -o "$work/cd/m1-fixture" .
 cp -- "$fixture/probe.py" "$work/cd/probe.py"
+cp -- "$fixture/expiry.py" "$work/cd/expiry.py"
 cp -- "$fixture/wireguard.sh" "$work/cd/wireguard.sh"
 cp -- "$fixture/run.sh" "$work/cd/lab.sh"
 cp -- scripts/ipv6-guest-run.sh "$work/cd/run.sh"

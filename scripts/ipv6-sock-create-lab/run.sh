@@ -9,6 +9,13 @@ oc=0xca6c
 both=0x1ca6c
 
 die() { echo "$*" >&2; exit 1; }
+route_check() {
+    local want=$1 route
+    shift
+    route=$(ip "$@")
+    printf '%s\n' "$route"
+    [[ " $route " == *" dev $want "* ]] || die "Expected $want: ip $*"
+}
 guard() {
     [[ $EUID == 0 && ${BYWAY_IPV6_LAB:-} == disposable-qemu ]] ||
         die 'Requires explicit BYWAY_IPV6_LAB=disposable-qemu and root in a disposable QEMU guest.'
@@ -44,7 +51,7 @@ candidate_route() {
     ip -6 route "$1" "$target/128" via 2001:db8:10::1 dev direct src 2001:db8:10::2 table 1717
 }
 main_default() {
-    ip -6 route "$1" default via 2001:db8:10::1 dev direct table main
+    ip -6 route "$1" default via 2001:db8:10::1 dev direct table main "${@:2}"
 }
 direct_address() {
     ip -6 addr "$1" 2001:db8:10::2/64 dev direct "${@:2}"
@@ -116,6 +123,59 @@ lifecycle() {
     printf 'quit\n' >&"$writer"
     wait "$pid"
 }
+automatic_expiry() (
+    local watcher= reader writer status=0
+    trap 'if [[ -n $watcher ]]; then
+              kill -TERM "$watcher" 2>/dev/null || :
+              wait "$watcher" || echo "EXPIRY observer exited with failure" >&2
+          fi' EXIT
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    trap 'exit 129' HUP
+    expiry_state() {
+        local expected=$1 event
+        IFS= read -r -t 12 event <&"$reader" || die "EXPIRY no observer event: $expected"
+        echo "$event"
+        [[ $event == "EXPIRY state=$expected "* ]] || die "EXPIRY expected $expected"
+    }
+    expiry_fresh() {
+        local dev=vpn
+        [[ $2 != eligible ]] || dev=direct
+        route_check "$dev" -6 route get "$target" mark "$mark"
+        fresh "automatic-$1" "$2"
+    }
+
+    echo 'EXPIRY BEGIN fixture snapshot/reconcile (no loss-point delete)'
+    # Previous phases use manual policy; release it before the observer
+    # starts. From here on only the observer writes candidate policy.
+    withdraw_candidate
+    coproc EXPIRY { exec python3 -IB "$here/expiry.py"; }
+    watcher=$EXPIRY_PID reader=${EXPIRY[0]} writer=${EXPIRY[1]}
+    expiry_state 'permanent/permanent policy=eligible'
+    expiry_fresh initial eligible
+
+    direct_address change nodad valid_lft 4 preferred_lft 4
+    expiry_state 'finite/permanent policy=eligible'
+    expiry_state 'absent/permanent policy=fallback'
+    expiry_fresh address-expired fallback
+    direct_address add nodad
+    expiry_state 'permanent/permanent policy=eligible'
+    expiry_fresh address-restored eligible
+
+    main_default replace expires 4
+    expiry_state 'permanent/finite policy=eligible'
+    expiry_state 'permanent/absent policy=fallback'
+    expiry_fresh default-expired fallback
+    main_default replace
+    expiry_state 'permanent/permanent policy=eligible'
+    expiry_fresh default-restored eligible
+
+    printf 'quit\n' >&"$writer"
+    wait "$watcher" || status=$?
+    watcher=
+    (( status == 0 )) || die "EXPIRY observer failed: $status"
+    echo 'EXPIRY PASS independently expired and restored both prerequisites'
+)
 assert_empty() {
     [[ -z $(cat "$1/cgroup.procs") ]] || die "Socket owners not drained from $1"
 }
@@ -133,6 +193,7 @@ if [[ $# == 3 && $1 == attached ]]; then
             probe unmanaged '' unmarked
             ;;
         lifecycle) lifecycle ;;
+        automatic-expiry) automatic_expiry ;;
         wireguard)
             source "$here/wireguard.sh"
             wireguard
@@ -280,13 +341,6 @@ for family in -4 -6; do
     ip "$family" rule show
 done
 
-route_check() {
-    local want=$1 route
-    shift
-    route=$(ip "$@")
-    printf '%s\n' "$route"
-    [[ " $route " == *" dev $want "* ]] || die "Expected $want: ip $*"
-}
 # The mark by itself is neutral on zero-mark traffic in this synthetic RPDB.
 # It is NOT neutral if combined with the exact exception mark.
 for family in -4 -6; do
@@ -330,7 +384,7 @@ BYWAY_IPV6_M1_FIXTURE=1 BYWAY_IPV6_FIXTURE_APP="$cg/app" \
 if ! wait "$m1"; then
     cat "$scratch/peer.log" >&2
     [[ ! -f $scratch/wg-peer.log ]] || cat "$scratch/wg-peer.log" >&2
-    die 'M1 coexistence, IPv6 lifecycle or WireGuard phase failed.'
+    die 'M1 coexistence, IPv6 lifecycle, WireGuard or automatic expiry phase failed.'
 fi
 in_control bash "$here/run.sh" detached "$cg/app" & detached=$!
 wait "$detached"
