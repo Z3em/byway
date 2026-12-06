@@ -163,6 +163,13 @@ a parser, authority check, security boundary, or generic snapshot framework.
 
 ## Before any runtime proposal
 
+`TestIPv6LifecycleContract` is an offline, privilege-free ordering contract:
+it drives the real planner with synthetic evidence, scripts ownership and
+operation outcomes, and represents fixed-probe release as an event, not an
+exec. Its serial clock, evidence projection, and pending-detach status are
+not runtime concurrency, kernel ACK or ownership evidence, an atomic
+snapshot, a neutrality proof, or a hardware test.
+
 Require review of launcher authorization (who can opt in, cgroup protection,
 inheritance and FD transfer, placement-before-socket and host-policy IPv4),
 and exact kernel behavior of `iif lo`, gateway/route encoding and rollback.
@@ -173,5 +180,5 @@ containment when fallback neutrality no longer holds. Re-arm needs explicit
 authority plus a proven new epoch and socket/residue policy; a successful
 fixture reinstall is not proof. The prior lab kernel-timer fixture did
 not use RA; neither it nor its manual M1 coexistence solves production
-placement or established-flow recovery. The offline unit tests validate
-admission and output, not these operational checks.
+placement or established-flow recovery. Offline tests do not discharge
+these operational checks.
