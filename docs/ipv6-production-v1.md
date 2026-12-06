@@ -3,9 +3,12 @@
 This draft is not approval to activate IPv6 bypass. The uncalled `planIPv6`
 function consumes an explicit request and a typed snapshot, and returns a
 zero plan with a refusal reason, or one exact route and one exact rule intent.
-There is no collector, configuration option, launcher path, daemon caller,
-network write or lease timer. [The lab guide](ipv6-v1.md) remains the evidence
-record; this draft specifies a narrower production candidate.
+There is no production collector, configuration option, launcher path,
+daemon caller, network write or lease timer. The separate
+[offline routing-evidence fixture](ipv6-evidence-fixture.md) exercises the
+planner but cannot establish production trust. [The lab guide](ipv6-v1.md)
+remains the lifecycle evidence record; this draft specifies a narrower
+production candidate.
 
 ## Placement and scope
 
