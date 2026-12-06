@@ -82,8 +82,16 @@ func program(phase string) ([]insn, error) {
 	return append(code, insn{0xb7, 0x00, 0, 1}, insn{0x95, 0x00, 0, 0}), nil
 }
 
+// Only the separate BYWAY_M2_EGRESS ISO build sets this. That binary
+// cannot select the original lab's arbitrary callback/phase arguments.
+var fixedEgress string
+
 func run() error {
-	if len(os.Args) != 4 || os.Geteuid() != 0 || os.Getenv("BYWAY_IPV6_LAB") != "disposable-qemu" {
+	wantArgs := 4
+	if fixedEgress == "yes" {
+		wantArgs = 2
+	}
+	if len(os.Args) != wantArgs || os.Geteuid() != 0 || os.Getenv("BYWAY_IPV6_LAB") != "disposable-qemu" {
 		return fmt.Errorf("only run via run.sh in the disposable root QEMU lab")
 	}
 	vm, err := exec.Command("systemd-detect-virt", "--vm").Output()
@@ -95,8 +103,22 @@ func run() error {
 	if e1 != nil || e2 != nil || !strings.HasPrefix(outer, "net:[") || outer == current {
 		return fmt.Errorf("missing distinct outer network namespace on fd 3")
 	}
-	cg := os.Args[1]
-	if !regexp.MustCompile(`^/sys/fs/cgroup/byway-ipv6-lab\.[[:alnum:]]{6}/app$`).MatchString(cg) {
+	var cg, callback, phase, pattern string
+	if fixedEgress == "yes" {
+		if os.Args[0] != "/mnt/loader" {
+			return fmt.Errorf("requires the fixed egress CD entry point")
+		}
+		mount, err := exec.Command("/usr/bin/findmnt", "-rn", "-M", "/mnt", "-t", "iso9660", "-o", "OPTIONS").Output()
+		if err != nil || !strings.Contains(","+strings.TrimSpace(string(mount))+",", ",ro,") {
+			return fmt.Errorf("requires read-only ISO at /mnt")
+		}
+		cg, callback, phase = os.Args[1], "/mnt/inner.sh", "baseline"
+		pattern = `^/sys/fs/cgroup/byway-m2-egress\.[[:alnum:]]{8}/direct$`
+	} else {
+		cg, callback, phase = os.Args[1], os.Args[2], os.Args[3]
+		pattern = `^/sys/fs/cgroup/byway-ipv6-lab\.[[:alnum:]]{6}/app$`
+	}
+	if !regexp.MustCompile(pattern).MatchString(cg) {
 		return fmt.Errorf("invalid fixture cgroup path")
 	}
 	group, err := os.Open(cg)
@@ -109,7 +131,6 @@ func run() error {
 		return fmt.Errorf("requires cgroup v2: type=%#x err=%v", fs.Type, err)
 	}
 
-	phase := os.Args[3]
 	code, err := program(phase)
 	if err != nil {
 		return err
@@ -148,8 +169,12 @@ func run() error {
 	}
 	syscall.CloseOnExec(link)
 	syscall.CloseOnExec(prog)
-	fmt.Printf("attached unpinned socket-create link phase=%s\n", phase)
-	child := exec.Command("bash", os.Args[2], "attached", cg, phase)
+	if fixedEgress == "yes" {
+		fmt.Printf("M2_EGRESS event=hook state=attached profile=direct group=%s\n", cg)
+	} else {
+		fmt.Printf("attached unpinned socket-create link phase=%s\n", phase)
+	}
+	child := exec.Command("bash", callback, "attached", cg, phase)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	child.ExtraFiles = []*os.File{os.NewFile(3, "outer-netns")}
 	childErr := child.Run()
@@ -157,7 +182,11 @@ func run() error {
 	if childErr != nil || closeErr != nil {
 		return fmt.Errorf("attached phase: %v; link close: %v", childErr, closeErr)
 	}
-	fmt.Printf("closed fixture link phase=%s\n", phase)
+	if fixedEgress == "yes" {
+		fmt.Printf("M2_EGRESS event=hook state=closed profile=direct group=%s\n", cg)
+	} else {
+		fmt.Printf("closed fixture link phase=%s\n", phase)
+	}
 	return nil
 }
 
