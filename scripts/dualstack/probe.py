@@ -27,6 +27,29 @@ EPOCHS = {
     "roam0": {"neither": (False, False), "restore6": (False, True),
               "restore4": (True, True), "withdraw6": (True, False)},
 }
+NOTIFY = {"initial": True, "deprecated": False, "restored": True}
+
+
+def notify_packet(stage, family):
+    return f"byway-ipv6-notify:{stage}:{4 if family == V4 else 6}".encode()
+
+
+def notify_sender():
+    for ordinal, (stage, preferred) in enumerate(NOTIFY.items()):
+        if sys.stdin.readline() != stage + "\n":
+            sys.exit("invalid notification probe stage")
+        for i, family in enumerate((V4, V6)):
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(1)
+                if sock.getsockopt(socket.SOL_SOCKET, socket.SO_MARK) != (B if family == V6 and preferred else 0):
+                    sys.exit("unexpected notification probe socket mark")
+                sock.bind(("0.0.0.0" if family == V4 else "::", 46000 + 2 * ordinal + i))
+                token = notify_packet(stage, family)
+                if sock.sendto(token, (TARGET[family], PORT)) != len(token):
+                    sys.exit("short notification probe send")
+        print(stage, flush=True)
+    if sys.stdin.read(1):
+        sys.exit("unexpected stimulus after notification recovery")
 
 
 def cases(epoch, stage):
@@ -67,13 +90,16 @@ def send_cases(epoch, stage):
 
 
 def sender(epoch, uid, gid, pid, group):
-    if epoch not in EPOCHS and epoch not in ("observer-loss", "orderly-stop"):
+    if epoch not in EPOCHS and epoch not in ("observer-loss", "orderly-stop", "ipv6-notify"):
         sys.exit("invalid epoch")
     # Redirect the reused identity diagnostic away from the ACK protocol.
     from contextlib import redirect_stdout
     with redirect_stdout(sys.stderr):
         base["verify_identity"](epoch, int(uid), int(gid), int(pid), group)
     print("READY", flush=True)  # no sockets before the controller sends a stage
+    if epoch == "ipv6-notify":
+        notify_sender()
+        return
     if epoch in ("observer-loss", "orderly-stop"):
         # This fixed launcher profile has no stage or network path at all.
         if sys.stdin.read(1):
@@ -111,7 +137,7 @@ def sender(epoch, uid, gid, pid, group):
         sock.close()
 
 
-def peer(done, orderly=False):
+def peer(done, orderly=False, notify=False):
     pending = {}
     for epoch, stages in EPOCHS.items():
         for stage in stages:
@@ -125,6 +151,16 @@ def peer(done, orderly=False):
         # Same real listener and mismatch detection, but no traffic is
         # scheduled for the parked child. Only the wrapper's done releases it.
         pending.clear()
+    tagged = {}
+    if notify:
+        pending.clear()
+        for stage, preferred in NOTIFY.items():
+            for family in (V4, V6):
+                direct = family == V4 or preferred
+                token = notify_packet(stage, family)
+                tagged[token] = (stage, 4 if family == V4 else 6)
+                pending[token] = (family, "directp" if direct else "hostpolp",
+                                  SOURCES[family][direct], TARGET[family])
     deadline = time.monotonic() + 21
     quiet = None
     with selectors.DefaultSelector() as sel:
@@ -148,12 +184,18 @@ def peer(done, orderly=False):
                 got = (sock.family, dev, src[0], dst)
                 if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or got != want:
                     sys.exit(f"DUALSTACK peer mismatch {data!r}: {got!r} != {want!r}")
+                if notify:
+                    stage, version = tagged[data]
+                    print(f"DUALSTACK event=ipv6_notify_peer stage={stage} family={version} dev={dev} source={src[0]}",
+                          flush=True)
             now = time.monotonic()
             if not pending and os.path.isfile(done):
                 if quiet is None:
                     quiet = now + 0.5
                 elif now >= quiet and not sel.select(0):
-                    if orderly:
+                    if notify:
+                        print(f"DUALSTACK event=ipv6_notify_peer_done pid={os.getpid()}", flush=True)
+                    elif orderly:
                         print(f"DUALSTACK event=orderly_stop_peer_done pid={os.getpid()}", flush=True)
                     else:
                         print(f"DUALSTACK peer complete: {total} unique UDP datagrams", flush=True)
@@ -166,6 +208,8 @@ if __name__ == "__main__":
         peer(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == "orderly-peer":
         peer(sys.argv[2], orderly=True)
+    elif len(sys.argv) == 3 and sys.argv[1] == "notify-peer":
+        peer(sys.argv[2], notify=True)
     elif len(sys.argv) == 7 and sys.argv[1] == "send":
         sender(*sys.argv[2:])
     else:

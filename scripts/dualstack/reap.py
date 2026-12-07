@@ -60,7 +60,7 @@ def main():
     try:
         if (len(sys.argv) != 4 or sys.argv[0] != "/mnt/reap.py" or os.geteuid() != 0
                 or os.environ.get("BYWAY_IPV6_LAB") != "disposable-qemu"
-                or os.environ.get("BYWAY_DUALSTACK_PHASE") not in ("observer-loss", "orderly-stop")
+                or os.environ.get("BYWAY_DUALSTACK_PHASE") not in ("observer-loss", "orderly-stop", "ipv6-notify")
                 or sys.argv[3] not in ("finish", "abort")):
             raise RuntimeError("requires fixed guest wrapper invocation")
         pid, start = map(int, sys.argv[1:3])

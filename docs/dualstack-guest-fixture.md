@@ -23,6 +23,10 @@ directly or change the saved profile.
 If AQEMU opens a separate QEMU GTK window, use **View → Zoom to Fit**.
 On builds that support it, the temporary profile can pass
 `-display gtk,zoom-to-fit=on` to make window fitting the launch default.
+Zoom to Fit preserves the guest aspect ratio, so a differently shaped
+window can still show black bars. Host GTK theme parsing warnings are
+separate from the guest result; diagnose them on the launcher side without
+changing the saved profile or the host's default theme.
 
 Attach as the guest CD. From the normal guest user's TTY (existing sudo only),
 mount the CD read-only at `/mnt` using the guest's CD device (commonly `sr0`):
@@ -33,12 +37,13 @@ sudo sh /mnt/run.sh
 ```
 
 For the full suite, replace the second command with
-`sudo sh /mnt/run.sh all`. It runs UDP, TCP, observer-loss, then orderly
-stop in fresh isolation for each phase and stops at the first failure.
-On the host, verify the captured serial log with
-`python3 scripts/dualstack/validate_serial.py SERIAL_CAPTURE`; there is no
-need to transcribe the guest output. A successful suite ends with
-`BYWAY_DUALSTACK_ALL_END rc=0`.
+`sudo sh /mnt/run.sh all`. It runs UDP, TCP, observer-loss, orderly stop,
+then IPv6 notification in fresh isolation for each phase and stops at the
+first failure. On the host, verify the captured serial log with
+`python3 scripts/dualstack/validate_notify_serial.py SERIAL_CAPTURE`; there
+is no need to transcribe guest output. The four-phase block ends with
+`BYWAY_DUALSTACK_ALL_END rc=0`; the full suite ends with
+`BYWAY_IPV6_NOTIFY_SUITE_END rc=0`.
 
 No installs, sudoers changes, payload arguments or guest network uplink. The
 run creates two private network namespaces with synthetic documentation
@@ -149,3 +154,17 @@ did the observer exit normally (`status=0`). The host validator accepted
 all four phases and `BYWAY_DUALSTACK_ALL_END rc=0`. This is a fixed fixture
 test with a parked child, not evidence for a production service shutdown
 under workload.
+
+## IPv6 notification and receive gap
+
+The final phase (also selectable as `ipv6-notify`) passed in the guest.
+Real `RTM_NEWADDR` notifications for the fixed source triggered fresh
+topology checks. The peer saw IPv6 move from direct to synthetic host
+policy on deprecation and back to direct on restoration. IPv4 stayed
+direct and the placed child PID did not change.
+
+A deliberately short receive returned real `MSG_TRUNC`. The admission
+gate latched and refused to rearm; independent readback verified both
+families' owned policy absent and foreign policy unchanged before
+teardown. This was induced truncation, not spontaneous queue overflow,
+and does not establish continuous production observation.

@@ -223,7 +223,8 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 	phase := os.Getenv("BYWAY_DUALSTACK_PHASE")
 	loss := phase == "observer-loss"
 	orderly := phase == "orderly-stop"
-	witnessed := loss || orderly
+	notify := phase == "ipv6-notify"
+	witnessed := loss || orderly || notify
 	var gate dsRoamGate
 	require := func(err error) {
 		if err != nil {
@@ -390,9 +391,13 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 				if a.IP.IsLinkLocalUnicast() && family == unix.AF_INET6 {
 					continue
 				}
+				unusable := unix.IFA_F_TENTATIVE | unix.IFA_F_DADFAILED | unix.IFA_F_DEPRECATED
+				if notify && family == unix.AF_INET6 {
+					unusable &^= unix.IFA_F_DEPRECATED // separately read the exact source's lifetime
+				}
 				check(!found[i] && a.IPNet != nil && a.IPNet.String() == want &&
 					a.Scope == unix.RT_SCOPE_UNIVERSE &&
-					a.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED|unix.IFA_F_DEPRECATED) == 0,
+					a.Flags&unusable == 0,
 					"unexpected or unusable direct address")
 				found[i] = true
 			}
@@ -557,8 +562,8 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		procs, err := os.ReadFile(direct + "/cgroup.procs")
 		require(err)
 		check(strings.TrimSpace(string(procs)) == strconv.Itoa(child.cmd.Process.Pid), "sender placement changed")
-		if tcp {
-			check(time.Since(observed) < dsRoamAge, "expired TCP evidence before connect stage")
+		if tcp || notify {
+			check(time.Since(observed) < dsRoamAge, "expired evidence before traffic stage")
 		}
 		require(child.stage(name))
 		live(observerFD)
@@ -570,6 +575,73 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		check(slices.Equal(got, want), fmt.Sprintf("M1 packet mark counts %v, want %v", got, want))
 	}
 	neither, only4, only6, both := dsRoamPair{}, dsRoamPair{true, false}, dsRoamPair{false, true}, dsRoamPair{true, true}
+	if notify {
+		fd, err := dsNotifyOpen()
+		require(err)
+		defer unix.Close(fd)
+		t.Logf("DUALSTACK event=ipv6_notify_armed group=RTNLGRP_IPV6_IFADDR ifindex=%d source=%s", index, dsNotifySource)
+		start4(verify(both, neither))
+		start6(verify(both, only4))
+		got, err := dsNotifyReceive(fd, uint32(index), true, false, 25*time.Millisecond)
+		require(err)
+		check(!got, "own policy publication triggered address transition")
+		t.Log("DUALSTACK event=ipv6_notify_publication_no_wake")
+		run(phase, both)
+		work, err := dsLossWork()
+		require(err)
+		require(dsLossPublishReady(work, child.cmd.Process.Pid, hook.cmd.Process.Pid, nftName))
+		require(dsStopAwaitWitness(work, observerFD))
+		require(dsNotifyReadPreference(uint32(index), true))
+		probe := func(name string, effects dsRoamPair, count uint64) {
+			require(dsNotifyReadPreference(uint32(index), effects[1]))
+			stage(name, both, effects)
+			for _, chain := range []string{"output", "postrouting"} {
+				c, err := dsCounts(p, chain)
+				require(err)
+				check(slices.Equal(c, []uint64{0, count}), "expected untouched M1 marking/SNAT and one fresh IPv4 packet")
+			}
+			if name == "restored" {
+				pending, err := dsNotifyReceive(fd, uint32(index), true, false, 25*time.Millisecond)
+				require(err)
+				check(!pending, "unexpected address wakeup during exclusive restore")
+			}
+			t.Logf("DUALSTACK event=ipv6_notify_probe stage=%s child=%d m1=unchanged ipv6_direct=%t", name, child.cmd.Process.Pid, effects[1])
+			require(dsLossWrite(work, name, true))
+		}
+		probe("initial", both, 1)
+		wake := func(name string, preferred bool) time.Time {
+			got, err := dsNotifyReceive(fd, uint32(index), preferred, false, 4*time.Second)
+			require(err)
+			check(got, "missing exact IPv6 address notification")
+			observed := time.Now()
+			require(dsNotifyReadPreference(uint32(index), preferred))
+			t.Logf("DUALSTACK event=ipv6_notify_wake stage=%s type=RTM_NEWADDR ifindex=%d source=%s preferred=%t evidence=fresh_dump",
+				name, index, dsNotifySource, preferred)
+			return observed
+		}
+		observed := wake("deprecated", false)
+		verify(both, both) // exact owned route must still be removable
+		check(time.Since(observed) < dsRoamAge, "expired deprecation evidence")
+		require(stop6())
+		probe("deprecated", only4, 2)
+		observed = wake("restored", true)
+		verify(both, only4)
+		start6(observed)
+		require(dsLossPublish(work, "recovery", child.cmd.Process.Pid, hook.cmd.Process.Pid, nftName))
+		probe("restored", both, 3)
+		got, err = dsNotifyReceive(fd, uint32(index), true, true, 4*time.Second)
+		require(err)
+		check(got, "missing real datagram for one-shot truncation")
+		gate.closed = true
+		t.Log("DUALSTACK event=ipv6_notify_latched cause=induced_receive_truncation flags=MSG_TRUNC")
+		require(contain())
+		require(dsLossWrite(work, "contained", true))
+		require(dsStopAwait(work+"/verdict", observerFD, 5*time.Second))
+		require(dsNotifyReadPreference(uint32(index), true))
+		require(dsLossChallenge(&gate))
+		t.Log("DUALSTACK event=ipv6_notify_gate_refused callbacks=0 rearm=false topology=preferred")
+		return
+	}
 	if witnessed {
 		start4(verify(both, neither))
 		start6(verify(both, only4))

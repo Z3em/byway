@@ -12,11 +12,12 @@ peer_mode=peer
 case "$phase" in
     udp|observer-loss) probe=probe.py ;;
     orderly-stop) probe=probe.py; peer_mode=orderly-peer ;;
+    ipv6-notify) probe=probe.py; peer_mode=notify-peer ;;
     tcp) probe=tcp.py ;;
     *) die phase ;;
 esac
 witnessed=false
-if [[ $phase == observer-loss || $phase == orderly-stop ]]; then witnessed=true; fi
+if [[ $phase == observer-loss || $phase == orderly-stop || $phase == ipv6-notify ]]; then witnessed=true; fi
 files=(dual.test "$probe" launch.sh identity.py net.sh topology.sh)
 if $witnessed; then files+=(reap.py); fi
 for f in "${files[@]}"; do
@@ -81,7 +82,7 @@ cleanup() {
     fi
     if [[ -n $work ]]; then
         if [[ -f $work/peer.log ]]; then cat -- "$work/peer.log" || rc=1; fi
-        rm -f -- "$work/"{peer.log,done,baseline,ready,witness,contained,verdict,stop,record.tmp,peer.before,peer.after} &&
+        rm -f -- "$work/"{peer.log,done,baseline,ready,witness,contained,verdict,stop,record.tmp,peer.before,peer.after,initial,deprecated,restored,recovery} &&
             rmdir -- "$work" || rc=1
     fi
     if (( rc != 0 )); then echo 'DUALSTACK failure: discard disposable overlay'; fi
@@ -97,6 +98,10 @@ for group in "$cg" "$cg/direct" "$cg/host" "$cg/control"; do
 done
 setup_dualstack_network
 if $witnessed; then remember_child peer || die peer_identity; fi
+if [[ $phase == ipv6-notify ]]; then
+    ip -6 route add 2001:db8:99::2/128 via 2001:db8:20::1 dev hostpol src 2001:db8:20::2 table 1918
+    ip -6 rule add pref 519 fwmark 0xf00/0xffffffff lookup 1918
+fi
 # Exec so the pidfd held by the roaming controller refers to the observer,
 # not to a shell waiting for it.
 (
@@ -139,6 +144,23 @@ if $witnessed; then
         peer_ip -o link show && peer_ip -o addr show &&
             peer_ip -4 route show table main && peer_ip -6 route show table main
     }
+    notify_probe_seen() {
+        local stage=$1 dev=$2 source=$3 i
+        await_record "$stage" || return 1
+        for ((i=0;i<100;i++)); do
+            if grep -qx "DUALSTACK event=ipv6_notify_peer stage=$stage family=4 dev=directp source=203.0.113.2" "$work/peer.log" &&
+               grep -qx "DUALSTACK event=ipv6_notify_peer stage=$stage family=6 dev=$dev source=$source" "$work/peer.log"; then
+                return 0
+            fi
+            kill -0 "$observer" 2>/dev/null || return 1
+            sleep .02
+        done
+        return 1
+    }
+    notify_lifetime() {
+        timeout --kill-after=.5s 1s /usr/sbin/ip -6 addr change 2001:db8:10::2/64 dev direct \
+            nodad valid_lft forever preferred_lft "$1"
+    }
     peer_snapshot >"$work/peer.before" || die peer_baseline
     (diagnostic baseline)
     (run_controller) & controller=$!
@@ -146,7 +168,19 @@ if $witnessed; then
     export BYWAY_DUALSTACK_LOSS_CONTROLLER="$controller"
     await_record ready || die missing_parked_child
     (diagnostic before)
-    if [[ $phase == orderly-stop ]]; then
+    if [[ $phase == ipv6-notify ]]; then
+        notify_probe_seen initial directp 2001:db8:10::2 || die notify_initial_probe
+        echo 'DUALSTACK event=ipv6_notify_edit preferred_lft=0'
+        notify_lifetime 0
+        notify_probe_seen deprecated hostpolp 2001:db8:20::2 || die notify_deprecated_probe
+        echo 'DUALSTACK event=ipv6_notify_edit preferred_lft=forever'
+        notify_lifetime forever
+        notify_probe_seen restored directp 2001:db8:10::2 || die notify_restored_probe
+        # A same-value refresh queues a real datagram without dirtying the
+        # recovered topology. The controller consumes it with a short buffer.
+        echo 'DUALSTACK event=ipv6_notify_edit preferred_lft=forever refresh=true'
+        notify_lifetime forever
+    elif [[ $phase == orderly-stop ]]; then
         echo "DUALSTACK event=orderly_stop_requested controller=$controller"
         : >"$work/stop"
     else
@@ -162,16 +196,19 @@ if $witnessed; then
     # Only the surviving wrapper can issue the success verdict.
     if [[ $phase == orderly-stop ]]; then
         echo "DUALSTACK event=orderly_stop_verdict controller=$controller observer=$observer"
+    elif [[ $phase == ipv6-notify ]]; then
+        echo "DUALSTACK event=ipv6_notify_verdict controller=$controller observer=$observer"
     fi
     : >"$work/verdict"
     reap_child controller finish && [[ $reaped_status == 0 ]] || die controller_exit
-    if [[ $phase == orderly-stop ]]; then
+    if [[ $phase == orderly-stop || $phase == ipv6-notify ]]; then
         kill -0 "$observer" 2>/dev/null || die observer_exited_before_finish
         : >"$work/done"
         reap_child observer finish && [[ $reaped_status == 0 ]] || die observer_exit
-        grep -qx "DUALSTACK event=orderly_stop_peer_done pid=$reaped_pid" "$work/peer.log" || die observer_did_not_finish
-        echo "DUALSTACK event=orderly_stop_reaped pid=$reaped_pid status=0"
-        echo 'DUALSTACK event=orderly_stop_pass'
+        event=${phase//-/_}
+        grep -qx "DUALSTACK event=${event}_peer_done pid=$reaped_pid" "$work/peer.log" || die observer_did_not_finish
+        echo "DUALSTACK event=${event}_reaped pid=$reaped_pid status=0"
+        echo "DUALSTACK event=${event}_pass"
     else
         echo 'DUALSTACK event=observer_loss_pass'
     fi

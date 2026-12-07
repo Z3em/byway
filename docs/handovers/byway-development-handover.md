@@ -88,6 +88,15 @@ repeated during this documentation review.
     independent verdict. No suite phase required an extra guest command.
     This does not establish production service stop under load. Production
     integration and workstation activation remain outside this increment.
+    The separate IPv6 notification phase passed after the four-phase
+    checkpoint (`2b6a2c1`). Real address notifications triggered fresh
+    checks on deprecation and restoration. The peer verified IPv6
+    direct → synthetic host → direct, with the same child and unchanged
+    direct IPv4. Deliberately truncating one real receive latched the gate;
+    independent readback verified both families' owned effects absent,
+    foreign state unchanged, and no rearm after clean topology returned.
+    This proves the bounded address-event and induced `MSG_TRUNC` cases,
+    not spontaneous queue overflow or production monitoring.
 3. **M2 is a separate launcher track.** The fixed terminal sudo probe passed
    as a normal guest user (`ff9cd94`): same-PID placement and credential
    drop before socket creation, refusal on missing placement, and cleanup.

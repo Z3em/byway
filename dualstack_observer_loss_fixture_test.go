@@ -22,6 +22,7 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	nl "github.com/mdlayher/netlink"
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -215,6 +216,10 @@ type dsLossReady struct {
 }
 
 func dsLossPublishReady(work string, child, holder int, table string) error {
+	return dsLossPublish(work, "ready", child, holder, table)
+}
+
+func dsLossPublish(work, name string, child, holder int, table string) error {
 	record := dsLossReady{Table: table}
 	for out, pid := range map[*dsLossProcess]int{
 		&record.Controller: os.Getpid(), &record.Observer: dsLossPID("OBSERVER"),
@@ -226,7 +231,7 @@ func dsLossPublishReady(work string, child, holder int, table string) error {
 		}
 		*out = ident
 	}
-	return dsLossWrite(work, "ready", record)
+	return dsLossWrite(work, name, record)
 }
 
 type dsLossBaseline struct {
@@ -265,11 +270,15 @@ func dsLossSnapshot(cg, namespace string) (dsLossBaseline, error) {
 			}
 		}
 	}
-	for _, args := range [][]string{
+	queries := [][]string{
 		{"-o", "link", "show"}, {"-o", "addr", "show"},
 		{"-4", "route", "show", "table", "main"}, {"-6", "route", "show", "table", "main"},
 		{"-4", "route", "show", "table", "1818"}, {"-4", "rule", "show", "pref", "500"},
-	} {
+	}
+	if os.Getenv("BYWAY_DUALSTACK_PHASE") == "ipv6-notify" {
+		queries = append(queries, []string{"-6", "route", "show", "table", "1918"}, []string{"-6", "rule", "show", "pref", "519"})
+	}
+	for _, args := range queries {
 		ctx, cancel := context.WithTimeout(context.Background(), dsRoamAge)
 		out, err := exec.CommandContext(ctx, "/usr/sbin/ip", args...).Output()
 		cancel()
@@ -294,9 +303,13 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 	action := os.Getenv("BYWAY_DUALSTACK_LOSS_ACTION")
 	phase := os.Getenv("BYWAY_DUALSTACK_PHASE")
 	orderly := phase == "orderly-stop"
+	notify := phase == "ipv6-notify"
+	healthyObserver := orderly || notify
 	event, peerMode := "observer_loss", "peer"
 	if orderly {
 		event, peerMode = "orderly_stop", "orderly-peer"
+	} else if notify {
+		event, peerMode = "ipv6_notify", "notify-peer"
 	}
 	current, err := dsLossSnapshot(cg, namespace)
 	if err != nil {
@@ -353,7 +366,7 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 		return err
 	}
 	healthy := func() error { return nil }
-	if orderly {
+	if healthyObserver {
 		fd, err := unix.PidfdOpen(ready.Observer.PID, 0)
 		if err != nil {
 			return err
@@ -364,6 +377,15 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 		}
 		if err := healthy(); err != nil {
 			return err
+		}
+		if notify {
+			link, err := netlink.LinkByName("direct")
+			if err != nil {
+				return err
+			}
+			if err := dsNotifyReadPreference(uint32(link.Attrs().Index), true); err != nil {
+				return err
+			}
 		}
 	}
 	controllerNS, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/net", ready.Controller.PID))
@@ -395,17 +417,17 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 		if err := healthy(); err != nil {
 			return err
 		}
-		if err := dsLossWrite(work, "witness", ready); err != nil {
-			return err
-		}
 		suffix := ""
-		if orderly {
+		if healthyObserver {
 			suffix = " observer_pidfd=live"
 		}
 		fmt.Printf("DUALSTACK event=%s_before controller=%d observer=%d child=%d holder=%d nft=%s routes_rules=both effective_hook=1%s\n",
 			event, ready.Controller.PID, ready.Observer.PID, ready.Child.PID, ready.Holder.PID, ready.Table, suffix)
+		if err := dsLossWrite(work, "witness", ready); err != nil {
+			return err
+		}
 	case "signal":
-		if orderly {
+		if healthyObserver {
 			return errors.New("observer signal forbidden during orderly stop")
 		}
 		fd, err := unix.PidfdOpen(ready.Observer.PID, 0)
@@ -426,7 +448,20 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 			return errors.New("original direct cgroup is not empty")
 		}
 		reaped := []dsLossProcess{ready.Child, ready.Holder}
-		if !orderly {
+		if notify {
+			var restored dsLossReady
+			if err := dsLossRead(work, "recovery", &restored); err != nil {
+				return err
+			}
+			if restored.Controller != ready.Controller || restored.Observer != ready.Observer ||
+				restored.Child != ready.Child || restored.Table != ready.Table ||
+				restored.Holder.PID <= 1 || restored.Holder.PID == ready.Holder.PID ||
+				restored.Holder.Parent != ready.Controller.PID {
+				return errors.New("restored hook did not preserve original fixture identities")
+			}
+			reaped = append(reaped, restored.Holder)
+		}
+		if !healthyObserver {
 			reaped = append(reaped, ready.Observer)
 		}
 		for _, p := range reaped {
@@ -444,11 +479,15 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 			return err
 		}
 		suffix := ""
-		if orderly {
+		if healthyObserver {
 			suffix = fmt.Sprintf(" observer=%d observer_pidfd=live", ready.Observer.PID)
 		}
-		fmt.Printf("DUALSTACK event=%s_after controller=%d nft=absent routes_rules=absent effective_hook=0 direct_empty=true topology_unchanged=true%s\n",
-			event, ready.Controller.PID, suffix)
+		foreign := ""
+		if notify {
+			foreign = " foreign_unchanged=true"
+		}
+		fmt.Printf("DUALSTACK event=%s_after controller=%d nft=absent routes_rules=absent effective_hook=0 direct_empty=true topology_unchanged=true%s%s\n",
+			event, ready.Controller.PID, suffix, foreign)
 	default:
 		return errors.New("invalid fixed observer-loss action")
 	}

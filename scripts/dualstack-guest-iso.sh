@@ -25,10 +25,14 @@ go build -mod=readonly -trimpath -ldflags '-X main.fixedDualStack=yes' \
     -o "$work/cd/loader" scripts/ipv6-sock-create-lab/loader.go
 sed 's/M2_EGRESS/DUALSTACK/g; s/byway-m2-egress-log/byway-dualstack-log/g
 /^\[ "\$#" -eq 0 \] || refuse arguments$/c\
-case "$#:${1-}" in 0:) mode=udp ;; 1:tcp) mode=tcp ;; 1:observer-loss) mode=observer-loss ;; 1:all) mode=all ;; *) refuse arguments ;; esac
+case "$#:${1-}" in 0:) mode=udp ;; 1:tcp) mode=tcp ;; 1:observer-loss) mode=observer-loss ;; 1:ipv6-notify) mode=ipv6-notify ;; 1:all) mode=all ;; *) refuse arguments ;; esac
 /^log=$(mktemp /i\
 run_phase() (\
-phase=$1
+phase=$1\
+frame=BYWAY_DUALSTACK\
+if [ "$phase" = ipv6-notify ]; then frame=BYWAY_IPV6_NOTIFY; fi
+s/printf .BYWAY_DUALSTACK_BEGIN\\n%s\\nBYWAY_DUALSTACK_END rc=%s\\n. "\$text"/printf "%s_BEGIN\\n%s\\n%s_END rc=%s\\n" "$frame" "$text" "$frame"/
+s/printf .BYWAY_DUALSTACK_END rc=%s\\n. "\$rc"/printf "%s_END rc=%s\\n" "$frame" "$rc"/
 s/BYWAY_IPV6_LAB=disposable-qemu/BYWAY_IPV6_LAB=disposable-qemu BYWAY_DUALSTACK_PHASE="$phase"/' \
     scripts/m2-egress/guest.sh >"$work/cd/run.sh"
 cat >>"$work/cd/run.sh" <<'EOF'
@@ -51,6 +55,8 @@ if [ "$mode" = all ]; then
     run_phase observer-loss
     run_phase orderly-stop
     suite_marker 'BYWAY_DUALSTACK_ALL_END rc=0'
+    run_phase ipv6-notify
+    suite_marker 'BYWAY_IPV6_NOTIFY_SUITE_END rc=0'
 else
     run_phase "$mode"
 fi
