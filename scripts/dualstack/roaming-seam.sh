@@ -23,6 +23,16 @@ network_guard
 observer= peer= peerfd=
 trap stop_network EXIT
 setup_dualstack_network
-BYWAY_DUALSTACK_ROAMING_SEAM=1 "$BYWAY_ROAMING_SEAM_BINARY" \
-    -test.v -test.run '^TestRoamingSeamPostPrepare$'
+if output=$(BYWAY_DUALSTACK_ROAMING_SEAM=1 "$BYWAY_ROAMING_SEAM_BINARY" \
+    -test.v -test.run '^TestRoamingSeamPostPrepare$' 2>&1); then
+    printf '%s\n' "$output"
+else
+    rc=$?
+    printf '%s\n' "$output" >&2
+    exit "$rc"
+fi
+if ! grep -Eq '^--- PASS: TestRoamingSeamPostPrepare \(' <<<"$output"; then
+    printf 'Roaming seam did not run and pass; build with the byway_roaming_seam tag\n' >&2
+    exit 1
+fi
 printf 'DUALSTACK roaming seam PASS\n'

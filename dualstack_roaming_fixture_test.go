@@ -219,6 +219,11 @@ func dsRoamingGuest(t *testing.T, cg string, ns *os.File, original os.FileInfo, 
 }
 
 func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index int, cfg *M1Config, observerFD int, group *os.File) {
+	tcp := os.Getenv("BYWAY_DUALSTACK_PHASE") == "tcp"
+	phase := os.Getenv("BYWAY_DUALSTACK_PHASE")
+	loss := phase == "observer-loss"
+	orderly := phase == "orderly-stop"
+	witnessed := loss || orderly
 	var gate dsRoamGate
 	require := func(err error) {
 		if err != nil {
@@ -319,7 +324,11 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		}
 		withdrawal := s.rollback(nil) // independent of holder completion
 		if h != nil {
-			wait = h.cmd.Wait()
+			if witnessed {
+				wait = dsLossReap(h, false)
+			} else {
+				wait = h.cmd.Wait()
+			}
 			if hookFD >= 0 {
 				_ = unix.Close(hookFD)
 				hookFD = -1
@@ -332,13 +341,24 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		child = nil
 		return c.close()
 	}
-	defer func() {
+	contain := func() error {
 		gate.closed = true
 		var drain, v4, v6 error
 		if child != nil {
 			// On fault do not send another command or wait for a stage ACK.
-			_ = child.cmd.Process.Kill()
-			drain = closeChild()
+			if witnessed {
+				c := child
+				child = nil
+				if orderly {
+					// The no-socket child exits cooperatively on EOF.
+					drain = errors.Join(c.in.Close(), dsLossReap(c, false))
+				} else {
+					drain = dsLossReap(c, true)
+				}
+			} else {
+				_ = child.cmd.Process.Kill()
+				drain = closeChild()
+			}
 		}
 		if owned4 {
 			v4 = stop4()
@@ -346,7 +366,10 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		if cleanup6 {
 			v6 = stop6()
 		}
-		if err := errors.Join(drain, v4, v6); err != nil {
+		return errors.Join(drain, v4, v6)
+	}
+	defer func() {
+		if err := contain(); err != nil {
 			t.Errorf("DUALSTACK roaming containment incomplete; discard overlay: %v", err)
 		}
 	}()
@@ -406,7 +429,11 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 	}
 	authority := func() {
 		live(observerFD)
-		for _, path := range []string{cg, direct, cg + "/control"} {
+		paths := []string{cg, direct, cg + "/control"}
+		if tcp || witnessed {
+			paths = append(paths, cg+"/host")
+		}
+		for _, path := range paths {
 			info, err := os.Lstat(path)
 			require(err)
 			st := info.Sys().(*syscall.Stat_t)
@@ -472,7 +499,11 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		require(p.reconcile()) // fresh actual M1 plan, exclusive RTNL and owned nft
 		nftName = p.nft.table.Name
 		owned4 = true
-		require(dsWitness(p))
+		if tcp {
+			require(dsTCPWitness(p))
+		} else if !witnessed {
+			require(dsWitness(p))
+		}
 		check(time.Since(observed) < dsRoamAge, "expired IPv4 evidence at publish readback")
 	}
 	start6 := func(observed time.Time) {
@@ -490,20 +521,16 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		require(hook.expect("DUALSTACK_LINK_READY"))
 		check(time.Now().Before(s.plan.UseBefore), "expired IPv6 evidence at attach ACK")
 	}
-	run := func(epoch string, state dsRoamPair) {
-		observed := verify(state, state)
+	launch := func(group, epoch string, state dsRoamPair, observed time.Time) {
 		pair := [2]dsFamily{dsDisabled, dsDisabled}
 		for i, active := range state {
 			if active {
 				pair[i] = dsDirect
 			}
 		}
-		procs, err := os.ReadFile(direct + "/cgroup.procs")
-		require(err)
-		check(len(procs) == 0, "direct group not empty before entry")
 		require(gate.admit(true, observed, time.Now(), pair, func() error {
 			var err error
-			child, err = dsStart(exec.Command("/bin/bash", "/mnt/launch.sh", cg, "direct", epoch))
+			child, err = dsStart(exec.Command("/bin/bash", "/mnt/launch.sh", cg, group, epoch))
 			if err != nil {
 				return err
 			}
@@ -515,14 +542,24 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 			}
 			return nil
 		}))
-		t.Logf("DUALSTACK event=roam_entry epoch=%s group=direct pid=%d direct4=%t direct6=%t",
-			epoch, child.cmd.Process.Pid, state[0], state[1])
+		t.Logf("DUALSTACK event=roam_entry epoch=%s group=%s pid=%d direct4=%t direct6=%t",
+			epoch, group, child.cmd.Process.Pid, state[0], state[1])
+	}
+	run := func(epoch string, state dsRoamPair) {
+		observed := verify(state, state)
+		procs, err := os.ReadFile(direct + "/cgroup.procs")
+		require(err)
+		check(len(procs) == 0, "direct group not empty before entry")
+		launch("direct", epoch, state, observed)
 	}
 	stage := func(name string, topo, policy dsRoamPair) {
-		verify(topo, policy)
+		observed := verify(topo, policy)
 		procs, err := os.ReadFile(direct + "/cgroup.procs")
 		require(err)
 		check(strings.TrimSpace(string(procs)) == strconv.Itoa(child.cmd.Process.Pid), "sender placement changed")
+		if tcp {
+			check(time.Since(observed) < dsRoamAge, "expired TCP evidence before connect stage")
+		}
 		require(child.stage(name))
 		live(observerFD)
 		t.Logf("DUALSTACK event=roam_stage stage=%s pid=%d direct4=%t direct6=%t", name, child.cmd.Process.Pid, policy[0], policy[1])
@@ -533,6 +570,103 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		check(slices.Equal(got, want), fmt.Sprintf("M1 packet mark counts %v, want %v", got, want))
 	}
 	neither, only4, only6, both := dsRoamPair{}, dsRoamPair{true, false}, dsRoamPair{false, true}, dsRoamPair{true, true}
+	if witnessed {
+		start4(verify(both, neither))
+		start6(verify(both, only4))
+		run(phase, both)
+		work, err := dsLossWork()
+		require(err)
+		require(dsLossPublishReady(work, child.cmd.Process.Pid, hook.cmd.Process.Pid, nftName))
+		event := "observer_loss"
+		if orderly {
+			event = "orderly_stop"
+			childFD := pidfd(child.cmd.Process.Pid)
+			defer unix.Close(childFD)
+			require(dsStopAwait(work+"/stop", observerFD, 5*time.Second))
+			gate.closed = true
+			t.Logf("DUALSTACK event=orderly_stop_latched controller=%d observer=%s source=wrapper_request observer_pidfd=live",
+				os.Getpid(), os.Getenv("BYWAY_DUALSTACK_OBSERVER"))
+			live(childFD)
+		} else {
+			// The real observer pidfd from dsRoamPrepare is the only success
+			// trigger. A timeout, poll error, or earlier authority loss fails.
+			events, err := dsLossWaitExit(observerFD, 5*time.Second)
+			require(err)
+			gate.closed = true
+			t.Logf("DUALSTACK event=observer_loss_latched pid=%s source=observer_pidfd revents=%#x",
+				os.Getenv("BYWAY_DUALSTACK_OBSERVER"), events)
+		}
+		// Treat holder loss as an unrelated failure, even if it races the
+		// intended fault. Deferred containment is the exact same path.
+		live(hookFD)
+		require(contain())
+		require(dsLossChallenge(&gate))
+		t.Logf("DUALSTACK event=%s_gate_refused callbacks=0", event)
+		if orderly {
+			live(observerFD)
+		}
+		require(dsLossWrite(work, "contained", true))
+		if orderly {
+			require(dsStopAwait(work+"/verdict", observerFD, 5*time.Second))
+		} else {
+			require(dsLossWaitVerdict(work))
+		}
+		return
+	}
+	if tcp {
+		verify(both, neither)
+		set6("del")
+		start4(verify(only4, neither))
+		run("tcp4", only4)
+		stage("partial", only4, only4)
+		require(dsTCPCounts(t, p, []int{0, 1}, 2))
+		require(closeChild())
+		verify(only4, only4)
+		require(stop4())
+		set4("del")
+		set6("add")
+		start6(verify(only6, neither))
+		run("tcp6", only6)
+		stage("partial", only6, only6)
+		require(closeChild())
+		verify(only6, only6)
+		require(stop6())
+		set6("del")
+		run("tcp0", neither)
+		stage("neither", neither, neither)
+		verify(neither, neither)
+		set6("add")
+		start6(verify(only6, neither))
+		stage("restore6", only6, only6)
+		verify(only6, only6)
+		set4("add")
+		start4(verify(both, only6))
+		stage("restore4", both, both)
+		require(dsTCPCounts(t, p, []int{2, 3}, 2))
+		verify(both, both)
+		require(stop6())
+		verify(both, only4)
+		set6("del")
+		stage("withdraw6", only4, only4)
+		require(dsTCPCounts(t, p, []int{2, 3, 4, 5}, 4))
+		require(closeChild())
+		verify(only4, only4)
+		set6("add")
+		start6(verify(both, only4))
+		verify(both, both)
+		require(dsTCPPlacement(cg, "absent", "absent", 42, "placement refused"))
+		require(dsTCPPlacement(cg, "control", "tcp-wrong", 1, "reason=pre_socket_checks"))
+		for _, c := range [][2]string{{"host", "tcp-host"}, {"control", "tcp-unmanaged"}} {
+			launch(c[0], c[1], neither, verify(both, both))
+			require(child.stage("control"))
+			require(closeChild())
+		}
+		require(dsTCPCounts(t, p, []int{2, 3, 4, 5, 6, 7, 8, 9}, 4))
+		verify(both, both)
+		gate.closed = true
+		require(errors.Join(stop6(), stop4()))
+		return
+	}
 	verify(both, neither)
 	set6("del")
 	start4(verify(only4, neither))

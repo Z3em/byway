@@ -180,7 +180,8 @@ func dsCounts(p *m1Policy, chain string) ([]uint64, error) {
 
 // Invoked by the mechanical smoke, inside its already isolated topology.
 // No real cgroup enrollment or BPF: inject B on the mapped socket explicitly.
-func TestDualStackMechanical(t *testing.T) {
+func dsMechanicalGuard(t *testing.T) {
+	t.Helper()
 	if os.Getenv("BYWAY_DUALSTACK_MECHANICAL") != "1" {
 		t.Skip("mechanical namespace runner only")
 	}
@@ -191,6 +192,10 @@ func TestDualStackMechanical(t *testing.T) {
 			t.Fatal("requires distinct user and network namespaces")
 		}
 	}
+}
+
+func TestDualStackMechanical(t *testing.T) {
+	dsMechanicalGuard(t)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -282,6 +287,14 @@ func TestDualStackGuest(t *testing.T) {
 	defer ns.Close()
 	member, err := os.ReadFile("/proc/self/cgroup")
 	must(err)
+	phase := os.Getenv("BYWAY_DUALSTACK_PHASE")
+	if phase == "observer-loss" || phase == "orderly-stop" {
+		must(netlink.SetSocketTimeout(dsRoamAge))
+		if os.Getenv("BYWAY_DUALSTACK_LOSS_ACTION") != "" {
+			must(dsLossDiagnostic(cg, current, strings.TrimSpace(string(member))))
+			return
+		}
+	}
 	if strings.TrimSpace(string(member)) != "0::"+strings.TrimPrefix(cg, "/sys/fs/cgroup")+"/control" {
 		t.Fatal("not in fixture controller group")
 	}
@@ -292,6 +305,11 @@ func TestDualStackGuest(t *testing.T) {
 	must(err)
 	cfg := dsConfig()
 	must(cfg.validate(time.Second))
+
+	if phase == "tcp" || phase == "observer-loss" || phase == "orderly-stop" {
+		dsRoamingGuest(t, cg, ns, info, dl.Attrs().Index, cfg)
+		return
+	}
 
 	for _, epoch := range []string{"v4first", "v6first"} {
 		if !t.Run(epoch, func(t *testing.T) {

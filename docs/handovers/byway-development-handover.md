@@ -42,7 +42,7 @@ repeated during this documentation review.
    withdrawal orders and 72 peer-verified UDP datagrams. The M1 watcher
    is unchanged. This fixture does not test TCP, launcher authorization,
    production ownership, or live VPN mark-writer evidence.
-2. **The dual-stack v3 roaming fixture is committed, not yet guest-verified.**
+2. **The dual-stack v3 roaming fixture passed in the guest.**
    The [v3 draft](../dualstack-explicit-v3.md) admits a launch when each
    family is either direct-ready or trusted-disabled, and re-enables a
    family only on ordinary recovery inside a continuously trusted scope.
@@ -51,9 +51,12 @@ repeated during this documentation review.
    sender PID is unchanged and retained sockets are checked for marks only.
    Host tests, tagged race and vet, the unprivileged mechanical smoke, the
    post-prepare seam (`scripts/dualstack/roaming-seam.sh`, 20 iterations)
-   and the CD build pass. No guest run has sent a roaming datagram yet: both
-   attempts stopped inside the Go test harness just after
-   `DUALSTACK event=roam_prepared`.
+    and the CD build pass. On 2026-12-07 a fresh offline QEMU overlay ran
+    the rebuilt CD past `DUALSTACK event=roam_prepared`. All three roaming
+    entries and the recovery stages passed, including the same-PID and
+    retained-mark checks. The serial log recorded 108 unique peer-verified
+    UDP datagrams and `BYWAY_DUALSTACK_END rc=0`.
+    Both earlier attempts had stopped just after `roam_prepared`.
    **Do not investigate that abort.** The fixture's own `BPF_PROG_QUERY`
    call declared a 40-byte `union bpf_attr`; the kernel expects the full
    152-byte union, and the size mismatch disturbed the test process's own
@@ -62,11 +65,29 @@ repeated during this documentation review.
    runtime internals, the earlier trace, or the kernel ABI question. If a
    rerun still stops, record `roam_prepared` and the first diagnostic after
    it, discard the overlay, and stop.
-   Next: build the CD, boot a fresh disposable overlay, run
-   `sudo mount /dev/sr0 /mnt` then `sudo sh /mnt/run.sh`, and require
-   `roam_prepared`, 108 unique datagrams and a stored
-   `BYWAY_DUALSTACK_END rc=0` before starting the limited opt-in runtime
-   with TCP.
+    The separate offline TCP phase also passed on 2026-12-07 using a
+    disposable copy of the AQEMU profile with no network adapter. The
+    candidate CD passed the independent 108-datagram UDP regression first.
+    The TCP serial frame recorded 72 accepted connections, zero duplicate
+    SYNs, and `BYWAY_DUALSTACK_END rc=0`. The TCP assertions cover initial
+    SYN ingress/source, fresh handshakes across v3 readiness and recovery,
+    and separate socket-mark, IPv4 packet-mark, and SNAT checks.
+    The automated UDP/TCP/observer-loss suite then passed in a fresh
+    disposable overlay. While both families were published, the wrapper
+    terminated the actual observer and independently verified containment
+    before the controller or namespace exited. The pidfd event latched
+    admission; the parked child was drained, both families' owned effects
+    were absent, topology was unchanged, and the same gate refused to
+    reopen. The host validator verified all three phases and the suite
+    completion marker. This proves one bounded loss checkpoint, not
+    continuous monitoring or behavior under concurrent traffic.
+    The four-phase suite also passed with orderly stop. It distinguished
+    a deliberate wrapper request from observer loss, verified the admission
+    latch and both families' withdrawal with the observer and controller
+    still alive, and reaped the observer with status zero after the
+    independent verdict. No suite phase required an extra guest command.
+    This does not establish production service stop under load. Production
+    integration and workstation activation remain outside this increment.
 3. **M2 is a separate launcher track.** The fixed terminal sudo probe passed
    as a normal guest user (`ff9cd94`): same-PID placement and credential
    drop before socket creation, refusal on missing placement, and cleanup.
@@ -100,7 +121,7 @@ fixtures, and public-safe design notes (integration commit `e182064`).
 `master` remains the unchanged
 baseline. Previous milestone branch tips are kept as `archive/*` tags,
 not parallel development branches. Use at most one temporary experimental
-branch if necessary; none is active. This local handoff is not tracked.
+branch if necessary; none is active. This handover is tracked.
 Prior permissions covered specific temporary canaries and offline guest
 fixtures, not a persistent service, sudoers/launcher installation on the
 workstation, a push, or VPN changes.

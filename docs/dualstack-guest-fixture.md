@@ -15,6 +15,15 @@ cached Go dependencies and `xorriso`:
 sh scripts/dualstack-guest-iso.sh dual.iso
 ```
 
+For the established lab, use a temporary copy of AQEMU's saved guest
+profile to preserve its display and performance settings. In the copy,
+verify that there is no network adapter, the writable disk is a fresh
+overlay, and the fixture CD is read-only. Do not boot the original disk
+directly or change the saved profile.
+If AQEMU opens a separate QEMU GTK window, use **View → Zoom to Fit**.
+On builds that support it, the temporary profile can pass
+`-display gtk,zoom-to-fit=on` to make window fitting the launch default.
+
 Attach as the guest CD. From the normal guest user's TTY (existing sudo only),
 mount the CD read-only at `/mnt` using the guest's CD device (commonly `sr0`):
 
@@ -22,6 +31,14 @@ mount the CD read-only at `/mnt` using the guest's CD device (commonly `sr0`):
 sudo mount -o ro /dev/sr0 /mnt
 sudo sh /mnt/run.sh
 ```
+
+For the full suite, replace the second command with
+`sudo sh /mnt/run.sh all`. It runs UDP, TCP, observer-loss, then orderly
+stop in fresh isolation for each phase and stops at the first failure.
+On the host, verify the captured serial log with
+`python3 scripts/dualstack/validate_serial.py SERIAL_CAPTURE`; there is no
+need to transcribe the guest output. A successful suite ends with
+`BYWAY_DUALSTACK_ALL_END rc=0`.
 
 No installs, sudoers changes, payload arguments or guest network uplink. The
 run creates two private network namespaces with synthetic documentation
@@ -40,6 +57,11 @@ and independent family withdrawal on the same PID per epoch. “Connected
 subnet” means the on-link gateway, distinct from connected UDP to an off-link
 hit. The `E`/`B|E` probes are route lookups only. No TCP, established-socket
 migration, or full production IPv6 admission is tested.
+
+On 2026-12-07 the rebuilt v3 CD passed in a fresh offline QEMU overlay:
+the serial log recorded `roam_prepared`, all three roaming entries, the
+same-PID recovery and retained-mark stages, 108 unique peer-verified UDP
+datagrams, and `BYWAY_DUALSTACK_END rc=0`.
 
 The appended [v3 roaming phases](dualstack-explicit-v3.md) expect 36 more
 datagrams (108 total). Watch for `DUALSTACK event=roam_entry` for `roam4`,
@@ -71,3 +93,59 @@ BYWAY_DUALSTACK_TEST_BINARY=$PWD/dual.test bash scripts/dualstack/smoke.sh
 
 The mechanical smoke cannot establish the guest's cgroup, credential or
 BPF behavior.
+
+The separate unprivileged post-prepare replay requires a seam-tagged binary
+(the guest ISO binary does not include this test):
+
+```sh
+go test -c -tags 'byway_dualstack_fixture byway_ipv6_evidence_fixture byway_roaming_seam' -o roaming-seam.test .
+BYWAY_ROAMING_SEAM_BINARY=$PWD/roaming-seam.test bash scripts/dualstack/roaming-seam.sh
+```
+
+The replay stubs the cgroup/BPF hook query; it does not satisfy the guest gate.
+
+## Separate TCP phase
+
+On an artifact built with TCP support, run the no-argument UDP regression
+first. After its success marker, run `sudo sh /mnt/run.sh tcp`. Each
+invocation builds fresh private namespaces and uses separate counters. If
+either invocation fails or times out, discard the overlay rather than
+running another phase on it.
+
+The TCP phase expects 72 fresh connections across native IPv4, mapped IPv4,
+and native IPv6. It checks the peer's SYN ingress and wire tuple, the
+completed connection and fixed request/reply, the pre-connect socket mark,
+and separate IPv4 packet-mark and SNAT counters. Require the TCP peer
+completion report and `BYWAY_DUALSTACK_END rc=0` for that invocation.
+This tests fresh connections, not established-flow migration or production
+runtime behavior.
+
+On 2026-12-07 the same guest CD passed both phases, in separate invocations
+with fresh namespaces. The UDP peer counted 108 unique datagrams; the TCP
+peer reported `72 accepted; 0 duplicate SYNs`. Each serial frame ended
+with `BYWAY_DUALSTACK_END rc=0`.
+
+## Observer loss
+
+The fixed `observer-loss` phase parks a direct child before socket creation
+with both families' policy published. The wrapper confirms that state,
+terminates the actual peer observer, and independently checks the original
+namespace and cgroup before teardown. The automated suite passed with
+observer exit status 143, an admission latch from the observer pidfd,
+zero callbacks on the same gate's refusal, both families' owned policy
+absent, an empty direct cgroup, and unchanged fixture topology.
+
+This is evidence for one bounded checkpoint with a parked child, not for
+continuous detection, concurrent workload containment, or orderly stop.
+
+## Orderly stop
+
+The fourth suite phase requests a cooperative stop while the original
+observer is healthy. In the verified guest run, the controller latched
+admission and refused to reopen (`callbacks=0`). Before teardown, the
+wrapper verified policy absence in both families, an empty direct cgroup,
+and unchanged topology with the original observer still alive. Only then
+did the observer exit normally (`status=0`). The host validator accepted
+all four phases and `BYWAY_DUALSTACK_ALL_END rc=0`. This is a fixed fixture
+test with a parked child, not evidence for a production service shutdown
+under workload.

@@ -7,7 +7,19 @@ die() { echo "DUALSTACK refused: $*" >&2; exit 1; }
 (( SUDO_UID < 4294967295 && SUDO_GID < 4294967295 )) || die identity
 case $(systemd-detect-virt --vm) in qemu|kvm) ;; *) die VM ;; esac
 [[ $(findmnt -rn -M /mnt -t iso9660 -o OPTIONS) =~ (^|,)ro(,|$) ]] || die ISO
-for f in dual.test probe.py launch.sh identity.py net.sh topology.sh; do
+phase=${BYWAY_DUALSTACK_PHASE:-udp}
+peer_mode=peer
+case "$phase" in
+    udp|observer-loss) probe=probe.py ;;
+    orderly-stop) probe=probe.py; peer_mode=orderly-peer ;;
+    tcp) probe=tcp.py ;;
+    *) die phase ;;
+esac
+witnessed=false
+if [[ $phase == observer-loss || $phase == orderly-stop ]]; then witnessed=true; fi
+files=(dual.test "$probe" launch.sh identity.py net.sh topology.sh)
+if $witnessed; then files+=(reap.py); fi
+for f in "${files[@]}"; do
     [[ $(findmnt -rn -T "/mnt/$f" -t iso9660 -o TARGET) == /mnt ]] || die file
 done
 source /mnt/net.sh
@@ -16,12 +28,52 @@ network_guard || die namespace
 protected() { [[ $(stat -c '%u:%g:%a' -- "$1") == 0:0:[57][0145][0145] ]]; }
 [[ $(findmnt -rn -M /sys/fs/cgroup -o FSTYPE) == cgroup2 ]] || die cgroup2
 protected /sys/fs/cgroup || die cgroup_root
-work= cg= observer= peer= peerfd=
+work= cg= observer= peer= peerfd= controller=
+observer_start= peer_start= controller_start=
+remember_child() {
+    local role=$1 pid stat
+    local -a fields
+    pid=${!role}
+    IFS= read -r stat <"/proc/$pid/stat" || return 1
+    # Field 3 (state) starts after the last ') '; fields 4 and 22
+    # hold this wrapper's PID and the child's start time respectively.
+    read -r -a fields <<<"${stat##*) }"
+    [[ ${fields[1]:-} == "$BASHPID" && ${fields[19]:-} =~ ^[0-9]+$ ]] || return 1
+    printf -v "${role}_start" '%s' "${fields[19]}"
+}
+reap_child() {
+    local role=$1 mode=$2 start_var=${1}_start pid result=0
+    pid=${!role}
+    [[ -n $pid ]] || return 0
+    reaped_pid=$pid reaped_status=
+    /usr/bin/python3 -I -S /mnt/reap.py "$pid" "${!start_var:--1}" "$mode" || result=$?
+    # Never wait or signal again by numeric PID after an uncertain result.
+    printf -v "$role" ''
+    if (( result > 1 )); then
+        echo "DUALSTACK bounded reap incomplete: $role pid=$pid" >&2
+        return 1
+    fi
+    reaped_status=0
+    wait "$pid" || reaped_status=$?
+    if (( result != 0 )); then
+        echo "DUALSTACK bounded reap exceeded graceful deadline: $role pid=$pid" >&2
+        return 1
+    fi
+}
 cleanup() {
     local rc=$? child
     trap - EXIT
     trap '' HUP INT TERM
-    stop_network
+    if $witnessed; then
+        # Failure cleanup is not a containment witness. Attempt all owned
+        # children independently, even if a prior reap exhausted its budget.
+        reap_child controller abort || rc=1
+        reap_child observer abort || rc=1
+        reap_child peer abort || rc=1
+        if [[ -n $peerfd ]]; then exec {peerfd}<&- || rc=1; fi
+    else
+        stop_network
+    fi
     if [[ -n $cg ]]; then
         for child in "$cg/direct" "$cg/host" "$cg/control" "$cg"; do
             if [[ -d $child ]]; then rmdir -- "$child" || rc=1; fi
@@ -29,7 +81,8 @@ cleanup() {
     fi
     if [[ -n $work ]]; then
         if [[ -f $work/peer.log ]]; then cat -- "$work/peer.log" || rc=1; fi
-        rm -f -- "$work/peer.log" "$work/done" && rmdir -- "$work" || rc=1
+        rm -f -- "$work/"{peer.log,done,baseline,ready,witness,contained,verdict,stop,record.tmp,peer.before,peer.after} &&
+            rmdir -- "$work" || rc=1
     fi
     if (( rc != 0 )); then echo 'DUALSTACK failure: discard disposable overlay'; fi
     exit "$rc"
@@ -43,24 +96,89 @@ for group in "$cg" "$cg/direct" "$cg/host" "$cg/control"; do
     protected "$group" && [[ $(stat -c '%u:%g:%a' "$group/cgroup.procs") == 0:0:644 ]] || die group
 done
 setup_dualstack_network
+if $witnessed; then remember_child peer || die peer_identity; fi
 # Exec so the pidfd held by the roaming controller refers to the observer,
 # not to a shell waiting for it.
 (
     exec /usr/bin/nsenter --net="/proc/self/fd/$peerfd" -- \
-        /usr/bin/python3 -I -S /mnt/probe.py peer "$work/done"
+        /usr/bin/python3 -I -S "/mnt/$probe" "$peer_mode" "$work/done"
 ) >"$work/peer.log" 2>&1 & observer=$!
+if $witnessed; then remember_child observer || die observer_identity; fi
 for ((i=0;i<100;i++)); do
     grep -qx 'DUALSTACK event=peer_ready' "$work/peer.log" && break
     kill -0 "$observer" 2>/dev/null || die observer
     sleep .02
 done
 (( i < 100 )) || die observer_timeout
-(
+run_controller() {
     exec {peerfd}<&-
     try_self_move "$cg/control" || die controller_placement
     export BYWAY_DUALSTACK_GROUP="$cg" BYWAY_DUALSTACK_OBSERVER="$observer"
     exec /mnt/dual.test -test.run '^TestDualStackGuest$' -test.v -test.timeout=19s
-)
+}
+if $witnessed; then
+    export BYWAY_DUALSTACK_GROUP="$cg" BYWAY_DUALSTACK_OBSERVER="$observer"
+    export BYWAY_DUALSTACK_LOSS_WORK="$work" BYWAY_DUALSTACK_LOSS_WRAPPER="$BASHPID"
+    export BYWAY_DUALSTACK_LOSS_PEER_NS
+    BYWAY_DUALSTACK_LOSS_PEER_NS=$(readlink "/proc/self/fd/$peerfd")
+    diagnostic() {
+        exec {peerfd}<&-
+        export BYWAY_DUALSTACK_LOSS_ACTION="$1"
+        exec /mnt/dual.test -test.run '^TestDualStackGuest$' -test.v -test.timeout=3s
+    }
+    await_record() {
+        local i
+        for ((i=0;i<200;i++)); do
+            [[ ! -f $work/$1 ]] || return 0
+            kill -0 "$controller" 2>/dev/null || return 1
+            sleep .02
+        done
+        return 1
+    }
+    peer_snapshot() {
+        peer_ip -o link show && peer_ip -o addr show &&
+            peer_ip -4 route show table main && peer_ip -6 route show table main
+    }
+    peer_snapshot >"$work/peer.before" || die peer_baseline
+    (diagnostic baseline)
+    (run_controller) & controller=$!
+    remember_child controller || die controller_identity
+    export BYWAY_DUALSTACK_LOSS_CONTROLLER="$controller"
+    await_record ready || die missing_parked_child
+    (diagnostic before)
+    if [[ $phase == orderly-stop ]]; then
+        echo "DUALSTACK event=orderly_stop_requested controller=$controller"
+        : >"$work/stop"
+    else
+        (diagnostic signal)
+        reap_child observer finish || die observer_reap_failed
+        echo "DUALSTACK event=observer_loss_reaped pid=$reaped_pid status=$reaped_status"
+        [[ $reaped_status == 143 ]] || die unexpected_observer_exit
+    fi
+    await_record contained || die missing_containment
+    peer_snapshot >"$work/peer.after" || die peer_post
+    cmp -s -- "$work/peer.before" "$work/peer.after" || die peer_topology_changed
+    (diagnostic after)
+    # Only the surviving wrapper can issue the success verdict.
+    if [[ $phase == orderly-stop ]]; then
+        echo "DUALSTACK event=orderly_stop_verdict controller=$controller observer=$observer"
+    fi
+    : >"$work/verdict"
+    reap_child controller finish && [[ $reaped_status == 0 ]] || die controller_exit
+    if [[ $phase == orderly-stop ]]; then
+        kill -0 "$observer" 2>/dev/null || die observer_exited_before_finish
+        : >"$work/done"
+        reap_child observer finish && [[ $reaped_status == 0 ]] || die observer_exit
+        grep -qx "DUALSTACK event=orderly_stop_peer_done pid=$reaped_pid" "$work/peer.log" || die observer_did_not_finish
+        echo "DUALSTACK event=orderly_stop_reaped pid=$reaped_pid status=0"
+        echo 'DUALSTACK event=orderly_stop_pass'
+    else
+        echo 'DUALSTACK event=observer_loss_pass'
+    fi
+    echo 'DUALSTACK assertions passed'
+    exit 0
+fi
+(run_controller)
 : >"$work/done"
 wait "$observer"
 observer=

@@ -67,13 +67,18 @@ def send_cases(epoch, stage):
 
 
 def sender(epoch, uid, gid, pid, group):
-    if epoch not in EPOCHS:
+    if epoch not in EPOCHS and epoch not in ("observer-loss", "orderly-stop"):
         sys.exit("invalid epoch")
     # Redirect the reused identity diagnostic away from the ACK protocol.
     from contextlib import redirect_stdout
     with redirect_stdout(sys.stderr):
         base["verify_identity"](epoch, int(uid), int(gid), int(pid), group)
     print("READY", flush=True)  # no sockets before the controller sends a stage
+    if epoch in ("observer-loss", "orderly-stop"):
+        # This fixed launcher profile has no stage or network path at all.
+        if sys.stdin.read(1):
+            sys.exit("parked child received unexpected command")
+        return
     retained = {}
     for stage in EPOCHS[epoch]:
         if sys.stdin.readline() != stage + "\n":
@@ -106,7 +111,7 @@ def sender(epoch, uid, gid, pid, group):
         sock.close()
 
 
-def peer(done):
+def peer(done, orderly=False):
     pending = {}
     for epoch, stages in EPOCHS.items():
         for stage in stages:
@@ -116,6 +121,10 @@ def peer(done):
     total = len(pending)
     if total != 108:
         sys.exit(f"DUALSTACK unexpected test matrix size: {total}")
+    if orderly:
+        # Same real listener and mismatch detection, but no traffic is
+        # scheduled for the parked child. Only the wrapper's done releases it.
+        pending.clear()
     deadline = time.monotonic() + 21
     quiet = None
     with selectors.DefaultSelector() as sel:
@@ -144,7 +153,10 @@ def peer(done):
                 if quiet is None:
                     quiet = now + 0.5
                 elif now >= quiet and not sel.select(0):
-                    print(f"DUALSTACK peer complete: {total} unique UDP datagrams", flush=True)
+                    if orderly:
+                        print(f"DUALSTACK event=orderly_stop_peer_done pid={os.getpid()}", flush=True)
+                    else:
+                        print(f"DUALSTACK peer complete: {total} unique UDP datagrams", flush=True)
                     return
     sys.exit(f"DUALSTACK peer timed out; missing {len(pending)} packets")
 
@@ -152,6 +164,8 @@ def peer(done):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "peer":
         peer(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "orderly-peer":
+        peer(sys.argv[2], orderly=True)
     elif len(sys.argv) == 7 and sys.argv[1] == "send":
         sender(*sys.argv[2:])
     else:

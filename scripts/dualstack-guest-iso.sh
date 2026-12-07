@@ -12,7 +12,7 @@ clean() {
     chmod u+w "$work/cd"
     rm -f -- "$work/image" "$work/cd/dual.test" "$work/cd/loader" "$work/cd/run.sh" \
         "$work/cd/inner.sh" "$work/cd/launch.sh" "$work/cd/net.sh" "$work/cd/probe.py" \
-        "$work/cd/identity.py" "$work/cd/topology.sh"
+        "$work/cd/identity.py" "$work/cd/topology.sh" "$work/cd/tcp.py" "$work/cd/reap.py"
     rmdir -- "$work/cd" "$work"
 }
 mkdir -- "$work/cd"
@@ -23,9 +23,40 @@ go test -mod=readonly -tags 'byway_dualstack_fixture byway_ipv6_evidence_fixture
     -trimpath -c -o "$work/cd/dual.test" .
 go build -mod=readonly -trimpath -ldflags '-X main.fixedDualStack=yes' \
     -o "$work/cd/loader" scripts/ipv6-sock-create-lab/loader.go
-sed 's/M2_EGRESS/DUALSTACK/g; s/byway-m2-egress-log/byway-dualstack-log/g' \
+sed 's/M2_EGRESS/DUALSTACK/g; s/byway-m2-egress-log/byway-dualstack-log/g
+/^\[ "\$#" -eq 0 \] || refuse arguments$/c\
+case "$#:${1-}" in 0:) mode=udp ;; 1:tcp) mode=tcp ;; 1:observer-loss) mode=observer-loss ;; 1:all) mode=all ;; *) refuse arguments ;; esac
+/^log=$(mktemp /i\
+run_phase() (\
+phase=$1
+s/BYWAY_IPV6_LAB=disposable-qemu/BYWAY_IPV6_LAB=disposable-qemu BYWAY_DUALSTACK_PHASE="$phase"/' \
     scripts/m2-egress/guest.sh >"$work/cd/run.sh"
+cat >>"$work/cd/run.sh" <<'EOF'
+)
+
+suite_marker() {
+    if [ -c /dev/ttyS0 ]; then
+        printf '%s\n' "$1" | timeout --kill-after=1s 5s sh -c 'cat >/dev/ttyS0' || :
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+if [ "$mode" = all ]; then
+    suite_marker BYWAY_DUALSTACK_ALL_BEGIN
+    # Keep these as simple commands: errexit must stop at the first phase
+    # failure, including the isolate's timeout or the report's failure.
+    run_phase udp
+    run_phase tcp
+    run_phase observer-loss
+    run_phase orderly-stop
+    suite_marker 'BYWAY_DUALSTACK_ALL_END rc=0'
+else
+    run_phase "$mode"
+fi
+EOF
 cp -- scripts/dualstack/inner.sh scripts/dualstack/launch.sh scripts/dualstack/probe.py scripts/dualstack/topology.sh "$work/cd/"
+cp -- scripts/dualstack/tcp.py scripts/dualstack/reap.py "$work/cd/"
 cp -- scripts/m2-egress/net.sh "$work/cd/"
 cp -- scripts/m2-egress/probe.py "$work/cd/identity.py"
 chmod 0555 "$work/cd" "$work/cd/loader" "$work/cd/dual.test"

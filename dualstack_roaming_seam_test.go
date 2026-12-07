@@ -75,13 +75,16 @@ func TestRoamingSeamPostPrepare(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The guest cgroups are 0:0 and group/other-write-free; TempDir here may
-	// inherit a permissive umask (0775), so pin the identity-checked modes.
+	// Match the exact guest modes regardless of the caller's umask.
 	for _, g := range []string{root, root + "/direct", root + "/control"} {
 		if err := os.Chmod(g, 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(g+"/cgroup.procs", nil, 0644); err != nil {
+		procs := g + "/cgroup.procs"
+		if err := os.WriteFile(procs, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(procs, 0644); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -28,7 +28,7 @@ be=$(ip -4 -N route get fibmatch 192.0.2.99 mark 0x1ca6c)
 if [[ -n ${BYWAY_DUALSTACK_TEST_BINARY:-} ]]; then
     [[ $BYWAY_DUALSTACK_TEST_BINARY == /* && -x $BYWAY_DUALSTACK_TEST_BINARY ]]
     BYWAY_DUALSTACK_MECHANICAL=1 "$BYWAY_DUALSTACK_TEST_BINARY" \
-        -test.v -test.run '^TestDualStackMechanical$'
+        -test.v -test.run '^TestDualStack(Loss)?Mechanical$'
 fi
 ip -4 route del default via 203.0.113.1 dev direct src 203.0.113.2 metric 100
 ip -6 addr del 2001:db8:10::2/64 dev direct nodad
