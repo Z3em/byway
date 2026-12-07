@@ -48,6 +48,7 @@ setup_network() {
     peer_ip -4 addr add 192.0.2.99/32 dev lo
     ip -4 route add 192.0.2.99/32 via 198.51.100.1 dev hostpol src 198.51.100.2
     ip -6 route add 2001:db8:99::1/128 via 2001:db8:20::1 dev hostpol src 2001:db8:20::2
+    [[ ${1:-} != dualstack ]] || return 0
     ip -6 route add 2001:db8:99::1/128 via 2001:db8:10::1 dev direct src 2001:db8:10::2 table 1717
     ip -6 rule add priority 217 iif lo to 2001:db8:99::1/128 fwmark 0x10000/0xffffffff lookup 1717
 }

@@ -45,8 +45,9 @@ certify this RPDB ordering for an arbitrary host.
 
 ## Next design and acceptance gates
 
-The [production v1 draft](ipv6-production-v1.md) defines the offline-only
-admission planner and the gates for a future runtime proposal.
+The [archived production v1 draft](ipv6-production-v1.md) defines the
+offline-only IPv6 planner and its original gates. For the explicit-placement
+track see the [current dual-stack draft](dualstack-explicit-v2.md).
 
 The [offline socket-create fixture](../scripts/ipv6-sock-create-lab/README.md)
 implements a synthetic dual-stack guest test for these gates; it does not

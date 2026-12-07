@@ -1,0 +1,35 @@
+#!/bin/sh
+# Offline bundle only. Invoke from the exported tree; never boots a VM.
+set -eu
+[ "$#" -eq 1 ] || { echo "Usage: sh $0 OUTPUT.iso" >&2; exit 2; }
+case "$1" in /*) output=$1 ;; *) output=$PWD/$1 ;; esac
+[ ! -e "$output" ] && [ ! -L "$output" ] || { echo "Refusing ISO overwrite" >&2; exit 1; }
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo"
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/byway-dualstack-iso.XXXXXXXX")
+clean() {
+    chmod u+w "$work/cd"
+    rm -f -- "$work/image" "$work/cd/dual.test" "$work/cd/loader" "$work/cd/run.sh" \
+        "$work/cd/inner.sh" "$work/cd/launch.sh" "$work/cd/net.sh" "$work/cd/probe.py" \
+        "$work/cd/identity.py" "$work/cd/topology.sh"
+    rmdir -- "$work/cd" "$work"
+}
+mkdir -- "$work/cd"
+trap clean EXIT
+trap 'exit 1' HUP INT TERM
+export GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
+go test -mod=readonly -tags 'byway_dualstack_fixture byway_ipv6_evidence_fixture' \
+    -trimpath -c -o "$work/cd/dual.test" .
+go build -mod=readonly -trimpath -ldflags '-X main.fixedDualStack=yes' \
+    -o "$work/cd/loader" scripts/ipv6-sock-create-lab/loader.go
+sed 's/M2_EGRESS/DUALSTACK/g; s/byway-m2-egress-log/byway-dualstack-log/g' \
+    scripts/m2-egress/guest.sh >"$work/cd/run.sh"
+cp -- scripts/dualstack/inner.sh scripts/dualstack/launch.sh scripts/dualstack/probe.py scripts/dualstack/topology.sh "$work/cd/"
+cp -- scripts/m2-egress/net.sh "$work/cd/"
+cp -- scripts/m2-egress/probe.py "$work/cd/identity.py"
+chmod 0555 "$work/cd" "$work/cd/loader" "$work/cd/dual.test"
+chmod 0444 "$work/cd/"*.sh "$work/cd/"*.py
+xorriso -as mkisofs -quiet -V BYWAY_DUALSTACK -R -J -uid 0 -gid 0 -o "$work/image" "$work/cd"
+(set -C; cat -- "$work/image" >"$output")
+printf 'Built offline BYWAY_DUALSTACK CD: %s\n' "$output"

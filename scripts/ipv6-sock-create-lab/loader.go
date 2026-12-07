@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -86,9 +87,12 @@ func program(phase string) ([]insn, error) {
 // cannot select the original lab's arbitrary callback/phase arguments.
 var fixedEgress string
 
+// Only the BYWAY_DUALSTACK ISO sets this. This variant runs no callback.
+var fixedDualStack string
+
 func run() error {
 	wantArgs := 4
-	if fixedEgress == "yes" {
+	if fixedEgress == "yes" || fixedDualStack == "yes" {
 		wantArgs = 2
 	}
 	if len(os.Args) != wantArgs || os.Geteuid() != 0 || os.Getenv("BYWAY_IPV6_LAB") != "disposable-qemu" {
@@ -104,7 +108,7 @@ func run() error {
 		return fmt.Errorf("missing distinct outer network namespace on fd 3")
 	}
 	var cg, callback, phase, pattern string
-	if fixedEgress == "yes" {
+	if fixedEgress == "yes" || fixedDualStack == "yes" {
 		if os.Args[0] != "/mnt/loader" {
 			return fmt.Errorf("requires the fixed egress CD entry point")
 		}
@@ -114,6 +118,9 @@ func run() error {
 		}
 		cg, callback, phase = os.Args[1], "/mnt/inner.sh", "baseline"
 		pattern = `^/sys/fs/cgroup/byway-m2-egress\.[[:alnum:]]{8}/direct$`
+		if fixedDualStack == "yes" {
+			pattern = `^/sys/fs/cgroup/byway-dualstack\.[[:alnum:]]{8}/direct$`
+		}
 	} else {
 		cg, callback, phase = os.Args[1], os.Args[2], os.Args[3]
 		pattern = `^/sys/fs/cgroup/byway-ipv6-lab\.[[:alnum:]]{6}/app$`
@@ -169,6 +176,17 @@ func run() error {
 	}
 	syscall.CloseOnExec(link)
 	syscall.CloseOnExec(prog)
+	if fixedDualStack == "yes" {
+		fmt.Println("DUALSTACK_LINK_READY")
+		// The driver keeps the write end of the pipe, never the link FD.
+		// EOF (including driver death) closes only this unpinned link.
+		_, readErr := os.Stdin.Read(make([]byte, 1))
+		closeErr := syscall.Close(link)
+		if readErr != io.EOF || closeErr != nil {
+			return fmt.Errorf("link lifetime: read=%v close=%v", readErr, closeErr)
+		}
+		return nil
+	}
 	if fixedEgress == "yes" {
 		fmt.Printf("M2_EGRESS event=hook state=attached profile=direct group=%s\n", cg)
 	} else {
