@@ -7,6 +7,14 @@ below supersede older discovery proposals. Test history is retained so it
 is clear which conclusions come from the workstation, which come from a
 fixture, and which are still design work.
 
+**Next implementation:** Build the [v4 opt-in launcher
+prototype](../explicit-policy-launch-v4.md) against the six-phase checkpoint
+`588feed`. Use quick build/smoke checks during implementation, then run the
+full suite against the actual prototype. Do not add a separate guest fault
+phase first. No workstation activation or sudoers installation is approved.
+The history below explains how the backend reached this checkpoint; it is
+not the order in which to resume implementation.
+
 On 2026-12-06, the branch references and local document links were
 rechecked. Go tests passed in the M2 checkout and an IPv6 branch archive;
 the isolated M1 network suite and IPv6 source-selection lab also passed.
@@ -20,7 +28,7 @@ repeated during this documentation review.
 | M2 explicit launch | `f6f6d08` fixture, `e649b8e` initial spec (`archive/m2-steam-launch`), [current M2 spec](../m2-v1.md) | Real-cgroup, first-socket launch proof passed in the guest. The desktop-user sudo helper and CLI, live Steam and Proton, and graphical session fidelity are not implemented or validated. |
 | Native IPv6 | `f5991ee` guest lifecycle and WireGuard fixture, `archive/ipv6-native-bypass` earlier guard, [IPv6 guide](../ipv6-v1.md) | Guard, explicit IPv6 withdrawal/recovery, actual M1 IPv4 coexistence, and real kernel WireGuard over both outer families passed in the guest. No production IPv6 feature or direct workstation IPv6 canary. |
 
-**Resume in this order:**
+**Verified backend and launcher checkpoints:**
 
 1. **The IPv6 admission planner is committed (`436a374`).** See the
    [production design draft](../ipv6-production-v1.md). It is offline-only;
@@ -111,7 +119,7 @@ repeated during this documentation review.
     snapshot fields. The new loop's fault dispatch was tested by seams,
     not by inducing a guest fault in that loop. An admission check is
     not a packet barrier, and this is not a production runtime.
-3. **M2 is a separate launcher track.** The fixed terminal sudo probe passed
+3. **M2 is the historical launcher checkpoint.** The fixed terminal sudo probe passed
    as a normal guest user (`ff9cd94`): same-PID placement and credential
    drop before socket creation, refusal on missing placement, and cleanup.
    The [fixed egress fixture](../m2-egress-fixture.md) then passed
@@ -130,13 +138,27 @@ repeated during this documentation review.
    passed, but the installed AWG revision was not verified. The findings
    reference the former IPv6 branch; continue on `develop`.
 
-**Scope decisions:** New work uses explicit pre-exec placement; automatic
-enrollment is parked for a much later revisit, and the existing M1 watcher
-is unchanged. M2 plans regular sudo authentication by default and a
-Byway-only, administrator-controlled passwordless switch as a GUI stopgap.
-Per-application profile authorization remains a core open question, not
-solved by that switch. `default` means host policy (VPN only while the host
-selects it); it is not a VPN, DNS, or IPv6 kill switch.
+**Current scope decisions:** Ordinary launches trigger no new Byway
+assignment and retain ambient policy; the legacy M1 watcher is unchanged.
+Protected pre-exec placement is opt-in for workloads that need the
+first-connection guarantee. Existing best-effort behavior is not upgraded
+silently, and a requested protected launch is never downgraded.
+An opt-in matched launch needs no caller sudo: the daemon verifies the
+target, selects the policy from administrator-protected config, places
+only the launch task in the selected cgroup, and releases it to exec as
+the caller. The caller cannot supply a policy override. A separate
+explicit assignment is sudo-gated. Pending means the payload has not
+started; failure refuses the launch, not a fallback. A Byway-launched
+parent can use the same matcher for an approved child without changing
+its own policy; ordinary children inherit.
+
+Use named policies, with only `host` and `direct` implemented initially.
+`host` means existing system routing, not necessarily a VPN. Multiple
+externally managed tunnels, policy-specific firewalling, and strict
+post-exec behavior are future work. General launch identity/authorization,
+performance, and diagnostics remain to be verified. Some startup overhead
+is acceptable; include opt-in launch timings and on-demand explanations
+and policy status, not tracing in the normal packet path. See the v4 brief.
 
 **Repository and permissions:** `develop` in the main checkout is the
 single active development branch. It includes both M2 and IPv6 history,
@@ -634,6 +656,10 @@ sudo authorization, actual Steam integration, or preservation of the
 Wayland, GPU, audio, environment or terminal setup.
 
 ### Desktop authentication: accepted stopgap, not implemented
+
+Historical M2 proposal below. The [v4 design](../explicit-policy-launch-v4.md)
+supersedes it for matched opt-in launches: no caller sudo for protected
+matching; only a separate explicit assignment is sudo-gated.
 
 - Start with ordinary sudo authentication, scoped to approved accounts and
   two root-owned fixed, no-argument self-move entry points (`direct` and

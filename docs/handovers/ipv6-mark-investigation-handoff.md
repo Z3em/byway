@@ -1,5 +1,12 @@
 # Independent investigation: Byway IPv6 marks and the VPN exception
 
+**Historical brief.** See the [completed mark findings](byway-ipv6-mark-coexistence-handover.md)
+and [main handover](byway-development-handover.md) for the current state.
+The [v4 prototype](../explicit-policy-launch-v4.md) adds protected matching
+only for explicit Byway launches; an ordinary exec is not a match request.
+The original mark questions below do not authorize deployment or
+multi-tunnel support.
+
 ## Assignment
 
 Use substantial web search to independently assess whether Byway's proposed

@@ -1,5 +1,13 @@
 # Byway — IPv6 mark coexistence follow-up
 
+**Current pointer:** These are historical mark coexistence findings, not
+the launcher contract. Resume on `develop` from the
+[main handover](byway-development-handover.md) and
+[explicit policy launch v4](../explicit-policy-launch-v4.md). The first
+prototype implements only `host` and `direct` via opt-in pre-exec
+placement. Multiple tunnels and policy-specific firewalling are future
+uses of named policies; the audit does not certify their coexistence.
+
 ## 1. Assignment and decision
 
 Repository: https://github.com/Z3em/byway

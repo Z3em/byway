@@ -1,5 +1,8 @@
 # Development handovers
 
+Start with the [development handover](byway-development-handover.md) and
+the current [explicit policy launch v4 brief](../explicit-policy-launch-v4.md).
+The older mark handoffs preserve research evidence, not launch instructions.
 This directory holds handovers, research briefs, and follow-up findings.
 Milestone guides for [M1](../m1-v1.md), [M2](../m2-v1.md), and
 [native IPv6](../ipv6-v1.md) remain in `docs/`.
@@ -11,7 +14,6 @@ Milestone guides for [M1](../m1-v1.md), [M2](../m2-v1.md), and
 - [IPv6 mark coexistence findings](byway-ipv6-mark-coexistence-handover.md) —
   research results for the guarded IPv6 prototype.
 
-Local handovers are `byway-development-handover.md` (the main resume
-point) and `byway-ipv6-mark-coexistence-handover.md` (research findings).
-Both are tracked in this branch so a fresh clone or a new session can
-resume from them.
+All handovers are tracked. The six-phase guest checkpoint is `588feed`;
+the next increment is the opt-in launcher prototype, not another
+standalone guest phase.

@@ -3,6 +3,9 @@
 Supersedes [v2](dualstack-explicit-v2.md) on the explicit-placement track.
 The [historical v2 guest phases](dualstack-guest-fixture.md) still require
 both families ready. No runtime mode is activated or approved.
+For the newer launch and named-policy direction, see
+[explicit policy launch v4](explicit-policy-launch-v4.md). The v3 routing
+contract and offline evidence below remain distinct from that launch design.
 
 ## Admission and recovery
 
