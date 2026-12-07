@@ -30,4 +30,15 @@ if [[ -n ${BYWAY_DUALSTACK_TEST_BINARY:-} ]]; then
     BYWAY_DUALSTACK_MECHANICAL=1 "$BYWAY_DUALSTACK_TEST_BINARY" \
         -test.v -test.run '^TestDualStackMechanical$'
 fi
+ip -4 route del default via 203.0.113.1 dev direct src 203.0.113.2 metric 100
+ip -6 addr del 2001:db8:10::2/64 dev direct nodad
+[[ -z $(ip -4 route show default dev direct) ]]
+[[ -z $(ip -6 route show 2001:db8:10::/64) ]]
+[[ $(ip -4 route get 192.0.2.99) == *' dev hostpol table 1818 src 198.51.100.2 '* ]]
+[[ $(ip -6 route get 2001:db8:99::1) == *' dev hostpol src 2001:db8:20::2 '* ]]
+ip -6 addr add 2001:db8:10::2/64 dev direct nodad
+[[ $(ip -6 route show 2001:db8:10::/64) == '2001:db8:10::/64 dev direct proto kernel '* ]]
+[[ -z $(ip -4 route show default dev direct) ]]
+ip -4 route add default via 203.0.113.1 dev direct src 203.0.113.2 metric 100
+[[ " $(ip -4 route show default dev direct) " == ' default via 203.0.113.1 src 203.0.113.2 metric 100 '* ]]
 printf 'DUALSTACK mechanical PASS\nE: %s\nB|E: %s\n' "$e" "$be"

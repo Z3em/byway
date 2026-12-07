@@ -4,7 +4,7 @@ set -euo pipefail
 source /mnt/net.sh
 [[ $# == 3 && $1 =~ ^/sys/fs/cgroup/byway-dualstack\.[[:alnum:]]{8}$ ]]
 case "$2:$3" in
-    direct:v4first|direct:v6first|host:host|control:unmanaged|absent:absent) ;;
+    direct:v4first|direct:v6first|direct:roam4|direct:roam6|direct:roam0|host:host|control:unmanaged|absent:absent) ;;
     *) exit 41 ;;
 esac
 group=$1/$2

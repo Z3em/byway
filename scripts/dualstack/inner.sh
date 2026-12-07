@@ -43,11 +43,22 @@ for group in "$cg" "$cg/direct" "$cg/host" "$cg/control"; do
     protected "$group" && [[ $(stat -c '%u:%g:%a' "$group/cgroup.procs") == 0:0:644 ]] || die group
 done
 setup_dualstack_network
-start_observer /mnt/probe.py
+# Exec so the pidfd held by the roaming controller refers to the observer,
+# not to a shell waiting for it.
+(
+    exec /usr/bin/nsenter --net="/proc/self/fd/$peerfd" -- \
+        /usr/bin/python3 -I -S /mnt/probe.py peer "$work/done"
+) >"$work/peer.log" 2>&1 & observer=$!
+for ((i=0;i<100;i++)); do
+    grep -qx 'DUALSTACK event=peer_ready' "$work/peer.log" && break
+    kill -0 "$observer" 2>/dev/null || die observer
+    sleep .02
+done
+(( i < 100 )) || die observer_timeout
 (
     exec {peerfd}<&-
     try_self_move "$cg/control" || die controller_placement
-    export BYWAY_DUALSTACK_GROUP="$cg"
+    export BYWAY_DUALSTACK_GROUP="$cg" BYWAY_DUALSTACK_OBSERVER="$observer"
     exec /mnt/dual.test -test.run '^TestDualStackGuest$' -test.v -test.timeout=19s
 )
 : >"$work/done"

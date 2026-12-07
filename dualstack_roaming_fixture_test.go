@@ -1,0 +1,578 @@
+//go:build linux && amd64 && byway_dualstack_fixture && byway_ipv6_evidence_fixture
+
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/google/nftables"
+	"github.com/google/nftables/expr"
+	nl "github.com/mdlayher/netlink"
+	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
+)
+
+type dsFamily uint8
+
+const (
+	dsUnverified dsFamily = iota
+	dsDisabled
+	dsDirect
+)
+
+type dsRoamGate struct{ closed bool }
+
+const dsRoamAge = time.Second
+
+func (g *dsRoamGate) admit(authority bool, observed, now time.Time, state [2]dsFamily, launch func() error) error {
+	if g.closed || !authority || observed.IsZero() || now.Before(observed) || now.Sub(observed) >= dsRoamAge ||
+		(state[0] != dsDisabled && state[0] != dsDirect) ||
+		(state[1] != dsDisabled && state[1] != dsDirect) {
+		g.closed = true
+		return errors.New("roaming admission closed; no host fallback claim")
+	}
+	if err := launch(); err != nil {
+		g.closed = true
+		return err
+	}
+	return nil
+}
+
+func TestDualStackRoamingGate(t *testing.T) {
+	now := time.Unix(100, 0)
+	for _, v4 := range []dsFamily{dsDisabled, dsDirect} {
+		for _, v6 := range []dsFamily{dsDisabled, dsDirect} {
+			var g dsRoamGate
+			called := false
+			if err := g.admit(true, now, now, [2]dsFamily{v4, v6}, func() error { called = true; return nil }); err != nil || !called {
+				t.Fatalf("known pair %v,%v: called=%v err=%v", v4, v6, called, err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		auth bool
+		age  time.Duration
+		pair [2]dsFamily
+		ack  error
+	}{
+		{"reserved-priority-collision", true, 0, [2]dsFamily{dsUnverified, dsDisabled}, nil},
+		{"observer-gap", false, 0, [2]dsFamily{dsDisabled, dsDirect}, nil},
+		{"lost-policy-ack", true, 0, [2]dsFamily{dsDirect, dsUnverified}, nil},
+		{"stale-evidence", true, dsRoamAge, [2]dsFamily{dsDisabled, dsDisabled}, nil},
+		{"bad-placement", true, 0, [2]dsFamily{dsDisabled, dsDisabled}, errors.New("placement ACK missing")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var g dsRoamGate
+			if err := g.admit(tc.auth, now.Add(-tc.age), now, tc.pair, func() error {
+				if tc.ack == nil {
+					t.Fatal("unverified entry invoked launcher")
+				}
+				return tc.ack
+			}); err == nil || !g.closed {
+				t.Fatal("fault did not latch")
+			}
+			if err := g.admit(true, now, now, [2]dsFamily{dsDirect, dsDirect}, func() error {
+				t.Fatal("clean topology reopened admission")
+				return nil
+			}); err == nil {
+				t.Fatal("fault did not remain closed")
+			}
+		})
+	}
+	// A foreign rule at the reservation does not become an owned deletion.
+	c := *dsConfig()
+	foreign := m1RuleIdentity(c)
+	foreign.protocol++
+	if _, _, err := m1Rules(c, []m1RuleInfo{foreign}, false); err == nil {
+		t.Fatal("accepted collision")
+	}
+	if remove, err := m1RuleRemovable(c, []m1RuleInfo{foreign}); remove || err != nil {
+		t.Fatalf("foreign collision offered to deletion: %v, %v", remove, err)
+	}
+}
+
+// Query effective attachments, including ancestors: success and a zero
+// count are required when disabled. In the fixed exclusive fixture, a
+// positive holder ACK and a live pinned PID accompany the count of one.
+// dsRoamHookCount reports the effective marking hooks attached to group. The
+// kernel's query struct is 64 bytes inside a 152-byte union bpf_attr, so the
+// buffer must match that size: the kernel fills revision at offset 56 and
+// rejects a short uattr tail.
+func dsRoamHookCount(group *os.File) (uint32, error) {
+	var attr [152]byte
+	binary.LittleEndian.PutUint32(attr[0:], uint32(group.Fd()))
+	binary.LittleEndian.PutUint32(attr[4:], uint32(unix.BPF_CGROUP_INET_SOCK_CREATE))
+	binary.LittleEndian.PutUint32(attr[8:], uint32(unix.BPF_F_QUERY_EFFECTIVE))
+	_, _, errno := unix.Syscall(unix.SYS_BPF, unix.BPF_PROG_QUERY, uintptr(unsafe.Pointer(&attr[0])), uintptr(len(attr)))
+	if errno != 0 {
+		return 0, errno
+	}
+	return binary.LittleEndian.Uint32(attr[24:]), nil
+}
+
+type dsRoamPair = [2]bool
+
+func TestDualStackRoamingEntry(t *testing.T) {
+	const childCase = "BYWAY_DUALSTACK_TEST_ENTRY"
+	if mode := os.Getenv(childCase); mode != "" {
+		t.Run("entry", func(t *testing.T) {
+			observer := "invalid"
+			root := t.TempDir()
+			if mode != "invalid-observer" {
+				observer = strconv.Itoa(os.Getpid())
+			}
+			if mode == "not-cgroup2" {
+				if err := os.Mkdir(root+"/direct", 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("BYWAY_DUALSTACK_OBSERVER", observer)
+			// The latter cases exercise the real pidfd and group-open
+			// path. None reaches netlink or needs a privileged cgroup.
+			dsRoamingGuest(t, root, nil, nil, 0, nil)
+		})
+		return
+	}
+	for _, tc := range [][2]string{
+		{"invalid-observer", "roaming preparation: observer PID"},
+		{"missing-group", "/direct: no such file or directory"},
+		{"not-cgroup2", "direct group is not on cgroup2"},
+	} {
+		t.Run(tc[0], func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run", "^TestDualStackRoamingEntry$")
+			cmd.Env = append(os.Environ(), childCase+"="+tc[0])
+			out, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), tc[1]) ||
+				strings.Contains(string(out), "fatal error:") || strings.Contains(string(out), "panic:") {
+				t.Fatalf("want clean pre-network refusal %q: %v\n%s", tc[1], err, out)
+			}
+		})
+	}
+}
+
+// Do the actual pre-network entry checks without entering the policy
+// controller's closure frame or calling testing helpers during preparation.
+func dsRoamPrepare(cg, observerText string, original os.FileInfo) (int, *os.File, error) {
+	observer, err := strconv.Atoi(observerText)
+	if err != nil || observer <= 1 {
+		return -1, nil, fmt.Errorf("observer PID missing or invalid (parse error: %v)", err)
+	}
+	fd, err := unix.PidfdOpen(observer, 0)
+	if err != nil {
+		return -1, nil, fmt.Errorf("open observer pidfd: %w", err)
+	}
+	fail := func(err error) (int, *os.File, error) {
+		_ = unix.Close(fd)
+		return -1, nil, err
+	}
+	n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
+	if err != nil || n != 0 {
+		return fail(fmt.Errorf("observer is not live: poll=%d err=%v", n, err))
+	}
+	group, err := os.Open(cg + "/direct")
+	if err != nil {
+		return fail(err)
+	}
+	var fs unix.Statfs_t
+	if err := unix.Fstatfs(int(group.Fd()), &fs); err != nil {
+		_ = group.Close()
+		return fail(fmt.Errorf("inspect direct group filesystem: %w", err))
+	}
+	if fs.Type != unix.CGROUP2_SUPER_MAGIC {
+		_ = group.Close()
+		return fail(errors.New("direct group is not on cgroup2"))
+	}
+	info, err := group.Stat()
+	if err != nil || original == nil || !info.IsDir() || !os.SameFile(original, info) {
+		_ = group.Close()
+		return fail(fmt.Errorf("direct group identity not verified: %v", err))
+	}
+	return fd, group, nil
+}
+
+func dsRoamingGuest(t *testing.T, cg string, ns *os.File, original os.FileInfo, index int, cfg *M1Config) {
+	observerFD, group, err := dsRoamPrepare(cg, os.Getenv("BYWAY_DUALSTACK_OBSERVER"), original)
+	if err != nil {
+		t.Fatalf("DUALSTACK roaming preparation: %v", err)
+	}
+	defer unix.Close(observerFD)
+	defer group.Close()
+	t.Log("DUALSTACK event=roam_prepared")
+	dsRoamRun(t, cg, ns, original, index, cfg, observerFD, group)
+}
+
+func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index int, cfg *M1Config, observerFD int, group *os.File) {
+	var gate dsRoamGate
+	require := func(err error) {
+		if err != nil {
+			gate.closed = true
+			t.Fatalf("DUALSTACK roaming controller: %v", err)
+		}
+	}
+	check := func(ok bool, why string) {
+		if !ok {
+			require(errors.New(why))
+		}
+	}
+	pidfd := func(pid int) int {
+		fd, err := unix.PidfdOpen(pid, 0)
+		require(err)
+		return fd
+	}
+	live := func(fd int) {
+		n, err := unix.Poll([]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}, 0)
+		require(err)
+		check(n == 0, "observer or holder exited")
+	}
+	direct := cg + "/direct"
+	dl, err := netlink.LinkByName("direct")
+	require(err)
+	check(dl.Attrs().Index == index, "direct link replaced before roaming")
+	peerIndex := dl.Attrs().ParentIndex
+	mac := dl.Attrs().HardwareAddr.String()
+	p := &m1Policy{cfg: &Config{Interface: "direct", M1: cfg},
+		enroll: m1Socket(original.Sys().(*syscall.Stat_t).Ino)}
+	p.enroll[0].(*expr.Socket).Level = 2
+	s := evStage{plan: dsIPv6Plan(uint32(index))} // reservation identity only while idle
+	var hook, child *dsChild
+	hookFD := -1
+	owned4, cleanup6 := false, false
+	var nftName string
+
+	policy4 := func(on bool) error {
+		routes, err := netlink.RouteListFiltered(unix.AF_INET, &netlink.Route{}, netlink.RT_FILTER_TABLE)
+		if err != nil {
+			return err
+		}
+		rules, err := m1ReadRules()
+		if err != nil {
+			return err
+		}
+		rule, _, rerr := m1Rules(*cfg, rules, on)
+		route, terr := m1Table(*cfg, routes, p.route)
+		if err := errors.Join(rerr, terr); err != nil {
+			return err
+		}
+		if rule != on || route != on {
+			return errors.New("unexpected M1 reservation readback")
+		}
+		return nil
+	}
+	nft4 := func(on bool) error {
+		n, err := nftables.New(nftables.WithSockOptions(func(c *nl.Conn) error {
+			return c.SetDeadline(time.Now().Add(dsRoamAge))
+		}))
+		if err != nil {
+			return err
+		}
+		current := ""
+		if on {
+			current = nftName
+		}
+		if err := m1NFTConflict(n, current); err != nil {
+			return err
+		}
+		if on {
+			ok, err := p.nft.intact()
+			if err != nil || !ok {
+				return fmt.Errorf("M1 nft not intact: %v", err)
+			}
+		}
+		return nil
+	}
+	stop4 := func() error {
+		owned4 = false // no retry on ambiguous unpublish or deletion
+		if err := policy4(true); err != nil {
+			// Closing our private publishing socket does not delete any
+			// uncertain routing state. Leave that to namespace disposal.
+			return errors.Join(err, p.nft.conn.CloseLasting())
+		}
+		if err := p.stop(); err != nil {
+			return err // do not claim absence on failed unpublish
+		}
+		return errors.Join(policy4(false), nft4(false))
+	}
+	stop6 := func() error {
+		cleanup6 = false // no repeat of an uncertain withdrawal
+		h := hook
+		hook = nil
+		var request, wait error
+		if h != nil {
+			request = h.in.Close()
+		}
+		withdrawal := s.rollback(nil) // independent of holder completion
+		if h != nil {
+			wait = h.cmd.Wait()
+			if hookFD >= 0 {
+				_ = unix.Close(hookFD)
+				hookFD = -1
+			}
+		}
+		return errors.Join(request, withdrawal, wait)
+	}
+	closeChild := func() error {
+		c := child
+		child = nil
+		return c.close()
+	}
+	defer func() {
+		gate.closed = true
+		var drain, v4, v6 error
+		if child != nil {
+			// On fault do not send another command or wait for a stage ACK.
+			_ = child.cmd.Process.Kill()
+			drain = closeChild()
+		}
+		if owned4 {
+			v4 = stop4()
+		}
+		if cleanup6 {
+			v6 = stop6()
+		}
+		if err := errors.Join(drain, v4, v6); err != nil {
+			t.Errorf("DUALSTACK roaming containment incomplete; discard overlay: %v", err)
+		}
+	}()
+
+	topology := func() dsRoamPair {
+		dl, err := netlink.LinkByName("direct")
+		require(err)
+		a := dl.Attrs()
+		check(a.Index == index && a.ParentIndex == peerIndex && a.HardwareAddr.String() == mac &&
+			a.RawFlags&(unix.IFF_UP|unix.IFF_RUNNING|unix.IFF_LOWER_UP) == unix.IFF_UP|unix.IFF_RUNNING|unix.IFF_LOWER_UP &&
+			a.MasterIndex == 0, "direct link identity or carrier lost")
+		var found dsRoamPair
+		for i, family := range []int{unix.AF_INET, unix.AF_INET6} {
+			addrs, err := netlink.AddrList(dl, family)
+			require(err)
+			want := [...]string{"203.0.113.2/24", "2001:db8:10::2/64"}[i]
+			for _, a := range addrs {
+				if a.IP.IsLinkLocalUnicast() && family == unix.AF_INET6 {
+					continue
+				}
+				check(!found[i] && a.IPNet != nil && a.IPNet.String() == want &&
+					a.Scope == unix.RT_SCOPE_UNIVERSE &&
+					a.Flags&(unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED|unix.IFA_F_DEPRECATED) == 0,
+					"unexpected or unusable direct address")
+				found[i] = true
+			}
+		}
+		check(found[0], "fixture IPv4 source lost (not the scripted default withdrawal)")
+		routes, err := netlink.RouteListFiltered(unix.AF_INET, &netlink.Route{Table: unix.RT_TABLE_MAIN}, netlink.RT_FILTER_TABLE)
+		require(err)
+		found[0] = false
+		for _, r := range routes {
+			if r.LinkIndex != index || m1Prefix(r.Dst).IsValid() && m1Prefix(r.Dst).Bits() != 0 {
+				continue
+			}
+			check(!found[0] && m1IP(r.Gw) == netip.MustParseAddr("203.0.113.1") &&
+				m1IP(r.Src) == netip.MustParseAddr("203.0.113.2") && r.Priority == 100 &&
+				r.Type == unix.RTN_UNICAST && r.Flags == 0 && len(r.MultiPath) == 0 &&
+				r.Encap == nil && r.Via == nil && r.Tos == 0, "unexpected direct IPv4 default")
+			found[0] = true
+		}
+		v6, err := netlink.RouteListFiltered(unix.AF_INET6, &netlink.Route{Table: unix.RT_TABLE_MAIN}, netlink.RT_FILTER_TABLE)
+		require(err)
+		prefix := netip.MustParsePrefix("2001:db8:10::/64")
+		onLink := false
+		for _, r := range v6 {
+			if m1Prefix(r.Dst) != prefix {
+				continue
+			}
+			check(!onLink && r.LinkIndex == index && r.Type == unix.RTN_UNICAST &&
+				r.Gw == nil && len(r.MultiPath) == 0 && r.Protocol == unix.RTPROT_KERNEL,
+				"unexpected IPv6 gateway-subnet route")
+			onLink = true
+		}
+		check(onLink == found[1], "IPv6 source and on-link route disagree")
+		return found
+	}
+	authority := func() {
+		live(observerFD)
+		for _, path := range []string{cg, direct, cg + "/control"} {
+			info, err := os.Lstat(path)
+			require(err)
+			st := info.Sys().(*syscall.Stat_t)
+			check(info.IsDir() && st.Uid == 0 && st.Gid == 0 && info.Mode().Perm()&0022 == 0,
+				"fixture group not protected")
+			if path == direct {
+				check(os.SameFile(original, info), "direct group replaced")
+			}
+			procs, err := os.Lstat(path + "/cgroup.procs")
+			require(err)
+			st = procs.Sys().(*syscall.Stat_t)
+			check(st.Uid == 0 && st.Gid == 0 && procs.Mode().Perm() == 0644, "placement file not protected")
+		}
+	}
+	verify := func(wantTopo, effects dsRoamPair) time.Time {
+		check(!gate.closed, "roaming scope closed")
+		now := time.Now()
+		authority()
+		check(topology() == wantTopo, "unexpected roaming topology")
+		require(policy4(effects[0]))
+		require(nft4(effects[0]))
+		if effects[0] {
+			active, ready, err := p.check()
+			require(err)
+			check(ready && reflect.DeepEqual(active, p.active), "M1 active topology drift")
+		}
+		require(s.check(effects[1], effects[1]))
+		count, err := dsRoamHookCount(group)
+		require(err)
+		if effects[1] {
+			check(count == 1 && hookFD >= 0, "IPv6 attachment missing or ambiguous")
+			live(hookFD)
+		} else {
+			check(count == 0, "disabled IPv6 has effective marking hook")
+		}
+		for i, dst := range []string{dsTarget4.String(), dsTarget6.Addr().String()} {
+			path, err := netlink.RouteGet(net.ParseIP(dst))
+			require(err)
+			check(len(path) == 1 && m1IP(path[0].Src).String() ==
+				[...]string{"198.51.100.2", "2001:db8:20::2"}[i] && path[0].LinkIndex != index,
+				"unmarked fixture host path changed")
+		}
+		authority()
+		check(time.Since(now) < dsRoamAge, "roaming evidence expired")
+		return now
+	}
+	ip := func(args ...string) {
+		ctx, cancel := context.WithTimeout(context.Background(), dsRoamAge)
+		defer cancel()
+		b, err := exec.CommandContext(ctx, "/usr/sbin/ip", args...).CombinedOutput()
+		if err != nil {
+			require(fmt.Errorf("scripted topology edit %v failed: %w: %s", args, err, b))
+		}
+	}
+	set4 := func(action string) {
+		ip("-4", "route", action, "default", "via", "203.0.113.1", "dev", "direct", "src", "203.0.113.2", "metric", "100")
+	}
+	set6 := func(action string) {
+		ip("-6", "addr", action, "2001:db8:10::2/64", "dev", "direct", "nodad")
+	}
+	start4 := func(observed time.Time) {
+		check(time.Since(observed) < dsRoamAge, "expired IPv4 evidence before reconcile")
+		require(p.reconcile()) // fresh actual M1 plan, exclusive RTNL and owned nft
+		nftName = p.nft.table.Name
+		owned4 = true
+		require(dsWitness(p))
+		check(time.Since(observed) < dsRoamAge, "expired IPv4 evidence at publish readback")
+	}
+	start6 := func(observed time.Time) {
+		s = evStage{plan: dsIPv6Plan(uint32(index))}
+		s.plan.UseBefore = observed.Add(dsRoamAge)
+		cleanup6 = true
+		require(s.install(nil))
+		check(time.Now().Before(s.plan.UseBefore), "expired IPv6 evidence before attach")
+		cmd := exec.Command("/mnt/loader", direct)
+		cmd.ExtraFiles = []*os.File{ns}
+		h, err := dsStart(cmd)
+		require(err)
+		hook = h
+		hookFD = pidfd(hook.cmd.Process.Pid)
+		require(hook.expect("DUALSTACK_LINK_READY"))
+		check(time.Now().Before(s.plan.UseBefore), "expired IPv6 evidence at attach ACK")
+	}
+	run := func(epoch string, state dsRoamPair) {
+		observed := verify(state, state)
+		pair := [2]dsFamily{dsDisabled, dsDisabled}
+		for i, active := range state {
+			if active {
+				pair[i] = dsDirect
+			}
+		}
+		procs, err := os.ReadFile(direct + "/cgroup.procs")
+		require(err)
+		check(len(procs) == 0, "direct group not empty before entry")
+		require(gate.admit(true, observed, time.Now(), pair, func() error {
+			var err error
+			child, err = dsStart(exec.Command("/bin/bash", "/mnt/launch.sh", cg, "direct", epoch))
+			if err != nil {
+				return err
+			}
+			if err := child.expect("READY"); err != nil {
+				return err
+			}
+			if time.Since(observed) >= dsRoamAge {
+				return errors.New("entry placement ACK after evidence expiry")
+			}
+			return nil
+		}))
+		t.Logf("DUALSTACK event=roam_entry epoch=%s group=direct pid=%d direct4=%t direct6=%t",
+			epoch, child.cmd.Process.Pid, state[0], state[1])
+	}
+	stage := func(name string, topo, policy dsRoamPair) {
+		verify(topo, policy)
+		procs, err := os.ReadFile(direct + "/cgroup.procs")
+		require(err)
+		check(strings.TrimSpace(string(procs)) == strconv.Itoa(child.cmd.Process.Pid), "sender placement changed")
+		require(child.stage(name))
+		live(observerFD)
+		t.Logf("DUALSTACK event=roam_stage stage=%s pid=%d direct4=%t direct6=%t", name, child.cmd.Process.Pid, policy[0], policy[1])
+	}
+	counts := func(want []uint64) {
+		got, err := dsCounts(p, "dualstack_witness")
+		require(err)
+		check(slices.Equal(got, want), fmt.Sprintf("M1 packet mark counts %v, want %v", got, want))
+	}
+	neither, only4, only6, both := dsRoamPair{}, dsRoamPair{true, false}, dsRoamPair{false, true}, dsRoamPair{true, true}
+	verify(both, neither)
+	set6("del")
+	start4(verify(only4, neither))
+	run("roam4", only4)
+	stage("partial", only4, only4)
+	counts([]uint64{4, 0})
+	require(closeChild())
+	verify(only4, only4)
+	require(stop4())
+	verify(only4, neither)
+	set4("del")
+	verify(neither, neither)
+	set6("add")
+	start6(verify(only6, neither))
+	run("roam6", only6)
+	stage("partial", only6, only6)
+	require(closeChild())
+	verify(only6, only6)
+	require(stop6())
+	verify(only6, neither)
+	set6("del")
+	run("roam0", neither)
+	stage("neither", neither, neither)
+	verify(neither, neither)
+	set6("add")
+	start6(verify(only6, neither))
+	stage("restore6", only6, only6)
+	verify(only6, only6)
+	set4("add")
+	start4(verify(both, only6))
+	stage("restore4", both, both)
+	counts([]uint64{2, 2})
+	verify(both, both)
+	require(stop6())
+	verify(both, only4)
+	set6("del")
+	stage("withdraw6", only4, only4)
+	counts([]uint64{6, 2})
+	require(closeChild())
+	verify(only4, only4)
+	gate.closed = true
+	require(stop4())
+}

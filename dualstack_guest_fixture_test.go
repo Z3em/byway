@@ -508,4 +508,5 @@ func TestDualStackGuest(t *testing.T) {
 			return // never open a new epoch after an uncertain failure
 		}
 	}
+	t.Run("roaming", func(t *testing.T) { dsRoamingGuest(t, cg, ns, info, dl.Attrs().Index, cfg) })
 }

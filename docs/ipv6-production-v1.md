@@ -1,7 +1,7 @@
 # Native IPv6 production design — v1 draft (offline only)
 
 > **Archived for the explicit-placement track.** The current candidate is
-> [Explicit dual-stack placement — v2 draft](dualstack-explicit-v2.md).
+> [Explicit dual-stack placement — v3 draft](dualstack-explicit-v3.md).
 > Keep this document and its planner/lifecycle assertions as historical
 > IPv6-direct/IPv4-host evidence; they do not model dual-stack admission.
 

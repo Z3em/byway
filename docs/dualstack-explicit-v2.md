@@ -1,5 +1,8 @@
 # Explicit dual-stack placement — v2 design draft (offline only)
 
+> Archived for the historical both-ready regression. The current draft is
+> [v3](dualstack-explicit-v3.md).
+
 This supersedes the [IPv6-only candidate](ipv6-production-v1.md) on the
 explicit-placement track, not reactive M1 or legacy. It does not activate or
 approve a runtime mode. The existing v1 planner and lifecycle suite retain

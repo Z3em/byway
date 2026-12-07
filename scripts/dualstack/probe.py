@@ -22,6 +22,10 @@ EPOCHS = {
                 "middle": (True, False), "end": (False, False)},
     "host": {"control": (False, False)},
     "unmanaged": {"control": (False, False)},
+    "roam4": {"partial": (True, False)},
+    "roam6": {"partial": (False, True)},
+    "roam0": {"neither": (False, False), "restore6": (False, True),
+              "restore4": (True, True), "withdraw6": (True, False)},
 }
 
 
@@ -70,9 +74,22 @@ def sender(epoch, uid, gid, pid, group):
     with redirect_stdout(sys.stderr):
         base["verify_identity"](epoch, int(uid), int(gid), int(pid), group)
     print("READY", flush=True)  # no sockets before the controller sends a stage
+    retained = {}
     for stage in EPOCHS[epoch]:
         if sys.stdin.readline() != stage + "\n":
             sys.exit("invalid stage")
+        if epoch == "roam0":
+            with redirect_stdout(sys.stderr):
+                base["verify_identity"](epoch, int(uid), int(gid), int(pid), group)
+            if stage in ("neither", "restore6"):
+                retained[stage] = socket.socket(V6, socket.SOCK_DGRAM)
+            for created, sock in retained.items():
+                want = 0 if created == "neither" else B
+                if sock.getsockopt(socket.SOL_SOCKET, socket.SO_MARK) != want:
+                    sys.exit(f"retained {created} socket mark changed")
+            print(f"DUALSTACK event=retained_marks stage={stage} "
+                  f"marks={','.join('0' if k == 'neither' else 'B' for k in retained)}",
+                  file=sys.stderr, flush=True)
         if stage == "child":
             child = os.fork()
             if child == 0:
@@ -85,6 +102,8 @@ def sender(epoch, uid, gid, pid, group):
         else:
             send_cases(epoch, stage)
         print(stage, flush=True)
+    for sock in retained.values():
+        sock.close()
 
 
 def peer(done):
@@ -95,7 +114,7 @@ def peer(done):
                 pending[token] = (family, "directp" if direct else "hostpolp",
                                   SOURCES[family][direct], dst)
     total = len(pending)
-    if total != 72:
+    if total != 108:
         sys.exit(f"DUALSTACK unexpected test matrix size: {total}")
     deadline = time.monotonic() + 21
     quiet = None
@@ -110,8 +129,7 @@ def peer(done):
                     sock.setsockopt(socket.IPPROTO_IP, base["IP_PKTINFO"], 1)
                 sock.bind((dst, PORT))
                 sel.register(sock, selectors.EVENT_READ)
-        # Match the reused topology's observer startup handshake.
-        print("M2_EGRESS event=peer_ready", flush=True)
+        print("DUALSTACK event=peer_ready", flush=True)
         while time.monotonic() < deadline:
             for key, _ in sel.select(0.05):
                 sock = key.fileobj
