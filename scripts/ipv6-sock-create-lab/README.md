@@ -21,7 +21,7 @@ with later mark writers.
 
 ## Build and handoff
 
-For an offline QEMU guest, build the read-only CD using Go and `xorriso`.
+For an offline QEMU guest, build the read-only CD using Go, Python 3 and `xorriso`.
 The build disables module downloads; seed the build machine's module cache
 with the existing `go.mod`/`go.sum` dependencies first if needed.
 
@@ -48,7 +48,7 @@ optionally emits only the fixture log to the guest serial console, framed by
 
 For manual copying instead:
 
-From the repository root, build the static Linux/amd64 binaries without
+From the repository root, use Go and Python 3 to build the static Linux/amd64 binaries without
 fetching modules, then copy only the six runtime files to the disposable guest:
 
 ```sh
@@ -57,7 +57,7 @@ bundle=$(mktemp -d /tmp/opencode/byway-ipv6-bundle.XXXXXX)
 GO111MODULE=off GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
   go build -trimpath -o "$bundle/loader" "$fixture/loader.go"
 GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go test -mod=readonly -tags byway_ipv6_lifecycle_fixture -trimpath -c -o "$bundle/m1-fixture" .
+  sh scripts/fixture-go.sh test -mod=readonly -tags byway_ipv6_lifecycle_fixture -trimpath -c -o "$bundle/m1-fixture" .
 cp "$fixture/run.sh" "$fixture/probe.py" "$fixture/wireguard.sh" "$fixture/expiry.py" "$bundle/"
 chmod 755 "$bundle"
 ```

@@ -10,6 +10,17 @@ Development continues on `develop`. See the [M2 launcher prototype](docs/m2-v1.m
 and [native IPv6 lab](docs/ipv6-v1.md) for work that is not enabled in the daemon.
 Development handovers and research briefs live in [docs/handovers](docs/handovers/).
 
+Source map:
+
+- `cgroup.go`, `nft.go`, `route.go`, `reconcile.go`, and `routemon.go`:
+  legacy kernel backend.
+- `m1*.go`: opt-in IPv4 backend and its unit tests.
+- [`testdata/guest/`](testdata/guest/): opt-in functional fixtures.
+- [`testdata/archive/ipv6/`](testdata/archive/ipv6/): offline v1 planner and
+  contract tests, not part of the default build or test run.
+- [Explicit policy launch v4](docs/explicit-policy-launch-v4.md): the next
+  prototype, not yet implemented.
+
 ## 🤔 Problem
 
 Your VPN hijacks all routes. Some apps need to go around it.

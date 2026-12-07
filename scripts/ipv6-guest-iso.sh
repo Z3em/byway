@@ -34,7 +34,7 @@ mkdir -- "$work/cd"
 GO111MODULE=off GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -trimpath -o "$work/cd/loader" "$fixture/loader.go"
 GO111MODULE=on GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go test -mod=readonly -tags byway_ipv6_lifecycle_fixture -trimpath -c -o "$work/cd/m1-fixture" .
+    sh scripts/fixture-go.sh test -mod=readonly -tags byway_ipv6_lifecycle_fixture -trimpath -c -o "$work/cd/m1-fixture" .
 cp -- "$fixture/probe.py" "$work/cd/probe.py"
 cp -- "$fixture/expiry.py" "$work/cd/expiry.py"
 cp -- "$fixture/wireguard.sh" "$work/cd/wireguard.sh"

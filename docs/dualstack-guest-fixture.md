@@ -9,7 +9,7 @@ mark observations matched the native and mapped IPv4 paths.
 
 Use only a trusted locally built read-only ISO on an offline disposable
 Linux/amd64 QEMU/KVM overlay, with no production Byway process. Build with
-cached Go dependencies and `xorriso`:
+cached Go dependencies, Python 3 and `xorriso`:
 
 ```sh
 sh scripts/dualstack-guest-iso.sh dual.iso
@@ -93,7 +93,7 @@ Optionally exercise the actual M1 marking/SNAT and IPv6 transaction in that
 topology, with test enrollment and an explicitly injected mapped socket mark:
 
 ```sh
-go test -c -tags 'byway_dualstack_fixture byway_ipv6_evidence_fixture' -o dual.test .
+sh scripts/fixture-go.sh test -c -tags 'byway_dualstack_fixture byway_ipv6_evidence_fixture' -o dual.test .
 BYWAY_DUALSTACK_TEST_BINARY=$PWD/dual.test bash scripts/dualstack/smoke.sh
 ```
 
@@ -104,7 +104,7 @@ The separate unprivileged post-prepare replay requires a seam-tagged binary
 (the guest ISO binary does not include this test):
 
 ```sh
-go test -c -tags 'byway_dualstack_fixture byway_ipv6_evidence_fixture byway_roaming_seam' -o roaming-seam.test .
+sh scripts/fixture-go.sh test -c -tags 'byway_dualstack_fixture byway_ipv6_evidence_fixture byway_roaming_seam' -o roaming-seam.test .
 BYWAY_ROAMING_SEAM_BINARY=$PWD/roaming-seam.test bash scripts/dualstack/roaming-seam.sh
 ```
 

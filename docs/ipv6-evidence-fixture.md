@@ -34,7 +34,7 @@ the serial frame ended with `BYWAY_IPV6_EVIDENCE_END rc=0`.
 
 ## Run
 
-Build from the checkout with Go dependencies cached and `xorriso` present:
+Build from the checkout with Go dependencies cached, Python 3 and `xorriso`:
 
 ```sh
 sh scripts/ipv6-evidence-guest-iso.sh /absolute/path/byway-evidence.iso
@@ -77,7 +77,7 @@ unprivileged Linux host can also run the kernel tests **in a new user and
 network namespace**, not in its current routing namespace:
 
 ```sh
-GOPROXY=off GOTOOLCHAIN=local go test -mod=readonly -tags byway_ipv6_evidence_fixture -c -o /tmp/opencode/byway-evidence.test .
+GOPROXY=off GOTOOLCHAIN=local sh scripts/fixture-go.sh test -mod=readonly -tags byway_ipv6_evidence_fixture -c -o /tmp/opencode/byway-evidence.test .
 (
     exec 3</proc/self/ns/net
     BYWAY_EVIDENCE_NAMESPACE=disposable timeout --kill-after=4s 40s unshare -Urn -- \

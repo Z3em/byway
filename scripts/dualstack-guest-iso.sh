@@ -19,7 +19,7 @@ mkdir -- "$work/cd"
 trap clean EXIT
 trap 'exit 1' HUP INT TERM
 export GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
-go test -mod=readonly -tags 'byway_dualstack_fixture byway_ipv6_evidence_fixture' \
+sh scripts/fixture-go.sh test -mod=readonly -tags 'byway_dualstack_fixture byway_ipv6_evidence_fixture' \
     -trimpath -c -o "$work/cd/dual.test" .
 go build -mod=readonly -trimpath -ldflags '-X main.fixedDualStack=yes' \
     -o "$work/cd/loader" scripts/ipv6-sock-create-lab/loader.go
