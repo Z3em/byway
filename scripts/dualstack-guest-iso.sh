@@ -30,7 +30,8 @@ case "$#:${1-}" in 0:) mode=udp ;; 1:tcp) mode=tcp ;; 1:observer-loss) mode=obse
 run_phase() (\
 phase=$1\
 frame=BYWAY_DUALSTACK\
-if [ "$phase" = ipv6-notify ]; then frame=BYWAY_IPV6_NOTIFY; fi
+if [ "$phase" = ipv6-notify ]; then frame=BYWAY_IPV6_NOTIFY; fi\
+if [ "$phase" = runtime ]; then frame=BYWAY_RUNTIME; fi
 s/printf .BYWAY_DUALSTACK_BEGIN\\n%s\\nBYWAY_DUALSTACK_END rc=%s\\n. "\$text"/printf "%s_BEGIN\\n%s\\n%s_END rc=%s\\n" "$frame" "$text" "$frame"/
 s/printf .BYWAY_DUALSTACK_END rc=%s\\n. "\$rc"/printf "%s_END rc=%s\\n" "$frame" "$rc"/
 s/BYWAY_IPV6_LAB=disposable-qemu/BYWAY_IPV6_LAB=disposable-qemu BYWAY_DUALSTACK_PHASE="$phase"/' \
@@ -57,6 +58,8 @@ if [ "$mode" = all ]; then
     suite_marker 'BYWAY_DUALSTACK_ALL_END rc=0'
     run_phase ipv6-notify
     suite_marker 'BYWAY_IPV6_NOTIFY_SUITE_END rc=0'
+    run_phase runtime
+    suite_marker 'BYWAY_RUNTIME_SUITE_END rc=0'
 else
     run_phase "$mode"
 fi

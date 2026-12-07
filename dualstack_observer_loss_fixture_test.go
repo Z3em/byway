@@ -275,7 +275,8 @@ func dsLossSnapshot(cg, namespace string) (dsLossBaseline, error) {
 		{"-4", "route", "show", "table", "main"}, {"-6", "route", "show", "table", "main"},
 		{"-4", "route", "show", "table", "1818"}, {"-4", "rule", "show", "pref", "500"},
 	}
-	if os.Getenv("BYWAY_DUALSTACK_PHASE") == "ipv6-notify" {
+	phase := os.Getenv("BYWAY_DUALSTACK_PHASE")
+	if phase == "ipv6-notify" || phase == "runtime" {
 		queries = append(queries, []string{"-6", "route", "show", "table", "1918"}, []string{"-6", "rule", "show", "pref", "519"})
 	}
 	for _, args := range queries {
@@ -285,7 +286,17 @@ func dsLossSnapshot(cg, namespace string) (dsLossBaseline, error) {
 		if err != nil || len(out) == 0 {
 			return b, fmt.Errorf("fixture topology readback %v: %q, %v", args, out, err)
 		}
-		b.Topology += string(out) + "\n"
+		text := string(out)
+		if phase == "runtime" && args[1] == "addr" {
+			rows := strings.Split(text, "\n")
+			for i, line := range rows {
+				if strings.Contains(line, " direct ") && strings.Contains(line, " inet6 2001:db8:10::2/64 ") {
+					rows[i] = strings.ReplaceAll(strings.ReplaceAll(line, " deprecated ", " "), "preferred_lft 0sec", "preferred_lft forever")
+				}
+			}
+			text = strings.Join(rows, "\n")
+		}
+		b.Topology += text + "\n"
 	}
 	return b, nil
 }
@@ -304,12 +315,16 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 	phase := os.Getenv("BYWAY_DUALSTACK_PHASE")
 	orderly := phase == "orderly-stop"
 	notify := phase == "ipv6-notify"
-	healthyObserver := orderly || notify
+	runtimeLab := phase == "runtime"
+	healthyObserver := orderly || notify || runtimeLab
 	event, peerMode := "observer_loss", "peer"
+	probeFile := "/mnt/probe.py"
 	if orderly {
 		event, peerMode = "orderly_stop", "orderly-peer"
 	} else if notify {
 		event, peerMode = "ipv6_notify", "notify-peer"
+	} else if runtimeLab {
+		event, peerMode, probeFile = "runtime", "runtime-peer", "/mnt/tcp.py"
 	}
 	current, err := dsLossSnapshot(cg, namespace)
 	if err != nil {
@@ -325,7 +340,7 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 			current.Observer.Parent != wrapper {
 			return fmt.Errorf("observer not the wrapper's peer namespace child: %v", err)
 		}
-		if err := dsLossArgs(current.Observer.PID, "/usr/bin/python3", "-I", "-S", "/mnt/probe.py", peerMode, work+"/done"); err != nil {
+		if err := dsLossArgs(current.Observer.PID, "/usr/bin/python3", "-I", "-S", probeFile, peerMode, work+"/done"); err != nil {
 			return err
 		}
 		if err := dsLossPolicy(cg, ""); err != nil {
@@ -343,7 +358,7 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 	}
 	var ready dsLossReady
 	record := "ready"
-	if action != "before" {
+	if action != "before" && !runtimeLab {
 		record = "witness"
 	}
 	if err := dsLossRead(work, record, &ready); err != nil {
@@ -395,6 +410,9 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 	procs, err := os.ReadFile(cg + "/direct/cgroup.procs")
 	if err != nil {
 		return err
+	}
+	if runtimeLab && action != "after" {
+		return dsRuntimeWitness(work, cg, action, procs, ready, same, healthy)
 	}
 	switch action {
 	case "before":
@@ -448,7 +466,7 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 			return errors.New("original direct cgroup is not empty")
 		}
 		reaped := []dsLossProcess{ready.Child, ready.Holder}
-		if notify {
+		if notify || runtimeLab {
 			var restored dsLossReady
 			if err := dsLossRead(work, "recovery", &restored); err != nil {
 				return err
@@ -483,8 +501,17 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 			suffix = fmt.Sprintf(" observer=%d observer_pidfd=live", ready.Observer.PID)
 		}
 		foreign := ""
-		if notify {
+		if notify || runtimeLab {
 			foreign = " foreign_unchanged=true"
+		}
+		if runtimeLab {
+			link, err := netlink.LinkByName("direct")
+			if err != nil {
+				return err
+			}
+			if err := dsNotifyReadPreference(uint32(link.Attrs().Index), true); err != nil {
+				return err
+			}
 		}
 		fmt.Printf("DUALSTACK event=%s_after controller=%d nft=absent routes_rules=absent effective_hook=0 direct_empty=true topology_unchanged=true%s%s\n",
 			event, ready.Controller.PID, suffix, foreign)
@@ -497,6 +524,10 @@ func dsLossDiagnostic(cg, namespace, member string) error {
 var dsLossTablePattern = regexp.MustCompile(`^` + m1NFTPrefix + `[0-9a-f]{32}$`)
 
 func dsLossPolicy(cg, table string) error {
+	return dsFixturePolicy(cg, table, table != "", false)
+}
+
+func dsFixturePolicy(cg, table string, on6, countersMutable bool) error {
 	on := table != ""
 	group, err := os.Open(cg + "/direct")
 	if err != nil {
@@ -508,7 +539,7 @@ func dsLossPolicy(cg, table string) error {
 		return err
 	}
 	count, err := dsRoamHookCount(group)
-	if err != nil || (on && count != 1) || (!on && count != 0) {
+	if err != nil || (on6 && count != 1) || (!on6 && count != 0) {
 		return fmt.Errorf("unexpected effective socket hook count %d: %v", count, err)
 	}
 	cfg := dsConfig()
@@ -533,10 +564,10 @@ func dsLossPolicy(cg, table string) error {
 		return fmt.Errorf("unexpected IPv4 route/rule reservation: %v", err)
 	}
 	v6 := evStage{plan: dsIPv6Plan(uint32(top.index))}
-	if err := v6.check(on, on); err != nil {
+	if err := v6.check(on6, on6); err != nil {
 		return err
 	}
-	return dsLossNFT(table, info.Sys().(*syscall.Stat_t).Ino, cfg, top)
+	return dsFixtureNFT(table, info.Sys().(*syscall.Stat_t).Ino, cfg, top, countersMutable)
 }
 
 func dsLossHostRule(rules []m1RuleInfo) error {
@@ -619,7 +650,7 @@ func dsLossNFTAttrs(data []byte) (map[uint16][]byte, error) {
 	return at, d.Err()
 }
 
-func dsLossNFTExpressions(raw []byte, want []expr.Any) error {
+func dsLossNFTExpressions(raw []byte, want []expr.Any, countersMutable bool) error {
 	list, err := nl.NewAttributeDecoder(raw)
 	if err != nil {
 		return err
@@ -648,6 +679,9 @@ func dsLossNFTExpressions(raw []byte, want []expr.Any) error {
 		if err := expr.Unmarshal(unix.NFPROTO_IPV4, at[unix.NFTA_EXPR_DATA], got); err != nil {
 			return err
 		}
+		if c, ok := got.(*expr.Counter); ok && countersMutable {
+			*c = expr.Counter{}
+		}
 		if !reflect.DeepEqual(got, want[i]) {
 			return fmt.Errorf("unexpected nft expression %d: got %#v want %#v", i, got, want[i])
 		}
@@ -660,6 +694,10 @@ func dsLossNFTExpressions(raw []byte, want []expr.Any) error {
 }
 
 func dsLossNFT(table string, inode uint64, cfg *M1Config, top m1Topology) error {
+	return dsFixtureNFT(table, inode, cfg, top, false)
+}
+
+func dsFixtureNFT(table string, inode uint64, cfg *M1Config, top m1Topology, countersMutable bool) error {
 	n, err := nftables.New(nftables.WithSockOptions(func(c *nl.Conn) error {
 		return c.SetDeadline(time.Now().Add(dsRoamAge))
 	}))
@@ -727,7 +765,7 @@ func dsLossNFT(table string, inode uint64, cfg *M1Config, top m1Topology) error 
 					// The kernel dumps the implicit max register as min.
 					&expr.NAT{Type: expr.NATTypeSourceNAT, Family: unix.NFPROTO_IPV4, RegAddrMin: 1, RegAddrMax: 1})
 			}
-			if err := dsLossNFTExpressions(rules[len(rules)-2+i][unix.NFTA_RULE_EXPRESSIONS], want); err != nil {
+			if err := dsLossNFTExpressions(rules[len(rules)-2+i][unix.NFTA_RULE_EXPRESSIONS], want, countersMutable); err != nil {
 				return fmt.Errorf("%s protocol %d: %w", spec.name, proto, err)
 			}
 		}

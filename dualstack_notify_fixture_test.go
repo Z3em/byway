@@ -16,6 +16,7 @@ import (
 )
 
 var dsNotifySource = netip.MustParseAddr("2001:db8:10::2")
+var dsNotifyPreferenceMismatch = errors.New("fresh dump disagrees with expected source preference")
 
 func dsStopAwaitWitness(work string, observerFD int) error {
 	for until := time.Now().Add(4 * time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
@@ -89,6 +90,7 @@ func dsNotifyReadPreference(index uint32, want bool) error {
 		}
 	}
 	matches := 0
+	var actual bool
 	for _, b := range f.records {
 		match, preferred, err := dsNotifyRecord(b, index, d.start)
 		if err != nil {
@@ -96,13 +98,14 @@ func dsNotifyReadPreference(index uint32, want bool) error {
 		}
 		if match {
 			matches++
-			if preferred != want {
-				return errors.New("fresh dump disagrees with expected source preference")
-			}
+			actual = preferred
 		}
 	}
 	if matches != 1 || time.Since(d.start) >= dsRoamAge {
 		return errors.New("IPv6 preference dump ambiguous or expired")
+	}
+	if actual != want {
+		return dsNotifyPreferenceMismatch
 	}
 	return nil
 }

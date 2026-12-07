@@ -97,6 +97,20 @@ repeated during this documentation review.
     foreign state unchanged, and no rearm after clean topology returned.
     This proves the bounded address-event and induced `MSG_TRUNC` cases,
     not spontaneous queue overflow or production monitoring.
+    A bounded foreground runtime prototype then passed after the verified
+    five-phase checkpoint (`75cd4da`). One process owned observation,
+    reconciliation, and connection permits for the same fixed child.
+    The wrapper injected address changes and independently verified
+    policy without driving transitions or connection attempts. The guest
+    recorded nine peer-completed TCP attempts: six stable and three
+    transition or unproved. At orderly stop the wrapper verified both
+    families' policy absent, empty direct placement, unchanged foreign
+    policy and topology, and no rearm before teardown. The first run
+    failed peer snapshot comparison while link-local DAD was still
+    settling; the successful retry waited for DAD without filtering
+    snapshot fields. The new loop's fault dispatch was tested by seams,
+    not by inducing a guest fault in that loop. An admission check is
+    not a packet barrier, and this is not a production runtime.
 3. **M2 is a separate launcher track.** The fixed terminal sudo probe passed
    as a normal guest user (`ff9cd94`): same-PID placement and credential
    drop before socket creation, refusal on missing placement, and cleanup.

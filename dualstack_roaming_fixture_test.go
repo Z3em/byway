@@ -224,7 +224,8 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 	loss := phase == "observer-loss"
 	orderly := phase == "orderly-stop"
 	notify := phase == "ipv6-notify"
-	witnessed := loss || orderly || notify
+	runtimeLab := phase == "runtime"
+	witnessed := loss || orderly || notify || runtimeLab
 	var gate dsRoamGate
 	require := func(err error) {
 		if err != nil {
@@ -350,7 +351,7 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 			if witnessed {
 				c := child
 				child = nil
-				if orderly {
+				if orderly || runtimeLab {
 					// The no-socket child exits cooperatively on EOF.
 					drain = errors.Join(c.in.Close(), dsLossReap(c, false))
 				} else {
@@ -392,7 +393,7 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 					continue
 				}
 				unusable := unix.IFA_F_TENTATIVE | unix.IFA_F_DADFAILED | unix.IFA_F_DEPRECATED
-				if notify && family == unix.AF_INET6 {
+				if (notify || runtimeLab) && family == unix.AF_INET6 {
 					unusable &^= unix.IFA_F_DEPRECATED // separately read the exact source's lifetime
 				}
 				check(!found[i] && a.IPNet != nil && a.IPNet.String() == want &&
@@ -575,6 +576,142 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		check(slices.Equal(got, want), fmt.Sprintf("M1 packet mark counts %v, want %v", got, want))
 	}
 	neither, only4, only6, both := dsRoamPair{}, dsRoamPair{true, false}, dsRoamPair{false, true}, dsRoamPair{true, true}
+	if runtimeLab {
+		fd, err := dsNotifyOpen()
+		require(err)
+		defer unix.Close(fd)
+		t.Logf("DUALSTACK event=runtime_armed group=RTNLGRP_IPV6_IFADDR ifindex=%d address=%s", index, dsNotifySource)
+		work, err := dsLossWork()
+		require(err)
+		start4(verify(both, neither))
+		start6(verify(both, only4))
+		run(phase, both)
+		childFD := pidfd(child.cmd.Process.Pid)
+		defer unix.Close(childFD)
+		require(dsLossPublishReady(work, child.cmd.Process.Pid, hook.cmd.Process.Pid, nftName))
+		id := 0
+		step := 0
+		d := dsRuntimeDispatch{gate: &gate, contain: contain}
+		capture := func() (time.Time, bool, error) {
+			if err := dsStopLive(childFD); err != nil {
+				return time.Time{}, false, err
+			}
+			preferred := step != 1
+			wake, err := dsNotifyReceive(fd, uint32(index), !preferred, false, 8*time.Millisecond)
+			if err != nil {
+				return time.Time{}, false, err
+			}
+			observed := time.Now()
+			changed := ""
+			if !wake {
+				err := dsNotifyReadPreference(uint32(index), preferred)
+				if errors.Is(err, dsNotifyPreferenceMismatch) {
+					// No permit when dumps see a change first. Allow only the
+					// matching event to explain it, never timer-driven repair.
+					wake, err = dsNotifyReceive(fd, uint32(index), !preferred, false, 60*time.Millisecond)
+					if !wake && err == nil {
+						err = errors.New("unexplained source preference drift")
+					}
+				}
+				if err != nil {
+					return time.Time{}, false, err
+				}
+			}
+			if wake {
+				if step >= 2 {
+					return time.Time{}, false, errors.New("unexpected wake after fixed recovery")
+				}
+				observed = time.Now()
+				if err := dsNotifyReadPreference(uint32(index), !preferred); err != nil {
+					return time.Time{}, false, err
+				}
+				step++
+				if step == 1 {
+					changed = "deprecated"
+					verify(both, both)
+					check(time.Since(observed) < dsRoamAge, "expired deprecation capture")
+					require(stop6())
+				} else {
+					changed = "restored"
+					verify(both, only4)
+					start6(observed)
+					require(dsLossPublish(work, "recovery", child.cmd.Process.Pid, hook.cmd.Process.Pid, nftName))
+				}
+				preferred = !preferred
+			}
+			effects := only4
+			if preferred {
+				effects = both
+			}
+			verify(both, effects)
+			procs, err := os.ReadFile(direct + "/cgroup.procs")
+			if err != nil || string(procs) != strconv.Itoa(child.cmd.Process.Pid)+"\n" {
+				return time.Time{}, false, fmt.Errorf("runtime child placement lost: %v", err)
+			}
+			if changed != "" {
+				t.Logf("DUALSTACK event=runtime_reconciled stage=%s child=%d source=RTM_NEWADDR ifindex=%d address=%s",
+					changed, child.cmd.Process.Pid, index, dsNotifySource)
+				require(dsLossWrite(work, changed, true))
+			}
+			return observed, preferred, nil
+		}
+		issue := func(preferred bool) error {
+			id++
+			if id > 30 {
+				return errors.New("fixed runtime attempt budget exhausted")
+			}
+			family := 4 + 2*((id-1)%2)
+			start, err := dsRuntimeClock()
+			if err != nil {
+				return err
+			}
+			t.Logf("DUALSTACK event=runtime_permit id=%d child=%d family=%d start=%d ipv6_direct=%t",
+				id, child.cmd.Process.Pid, family, start, preferred)
+			result, err := dsRuntimeAttempt(child, id)
+			if err != nil {
+				return err
+			}
+			end, err := dsRuntimeClock()
+			if err != nil {
+				return err
+			}
+			t.Logf("DUALSTACK event=runtime_result id=%d status=%s end=%d", id, result, end)
+			f, err := os.OpenFile(work+"/attempts", os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(f, "%d %d %d\n", id, start, end)
+			return errors.Join(err, f.Close())
+		}
+		for until := time.Now().Add(13 * time.Second); time.Now().Before(until); time.Sleep(170 * time.Millisecond) {
+			stop, err := dsRuntimeMarker(work + "/stop")
+			require(err)
+			if stop {
+				check(step == 2, "stop before fixed runtime transitions")
+				live(childFD)
+				got, err := dsNotifyReceive(fd, uint32(index), false, false, 8*time.Millisecond)
+				require(err)
+				check(!got, "unexpected final address wakeup before stop")
+				require(dsNotifyReadPreference(uint32(index), true))
+				verify(both, both)
+			}
+			done, err := d.turn(stop, capture, issue, func() {
+				if stop {
+					t.Log("DUALSTACK event=runtime_latched source=wrapper_stop permits=closed")
+				}
+			})
+			require(err)
+			if done {
+				t.Log("DUALSTACK event=runtime_drained_withdrawn ipv4=absent ipv6=absent")
+				require(dsLossWrite(work, "contained", true))
+				require(dsStopAwait(work+"/verdict", observerFD, 5*time.Second))
+				require(dsLossChallenge(&gate))
+				t.Log("DUALSTACK event=runtime_gate_refused callbacks=0 rearm=false")
+				return
+			}
+		}
+		require(errors.New("runtime epoch exceeded budget"))
+	}
 	if notify {
 		fd, err := dsNotifyOpen()
 		require(err)

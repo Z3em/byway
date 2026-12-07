@@ -12,6 +12,8 @@ V4, V6 = socket.AF_INET, socket.AF_INET6
 B = 0x10000
 FIRST = 39200
 REPLY = b"byway-tcp-v1:ok"
+RUNTIME_IDS = range(1, 31)
+RUNTIME_PORT = 39400
 EPOCHS = {
     "tcp4": {"partial": (True, False)},
     "tcp6": {"partial": (False, True)},
@@ -46,11 +48,13 @@ def matrix():
                     port += 1
 
 
-def read_message(sock, want):
+def read_message(sock, want, until=None):
     # TCP is a byte stream; require the entire bounded message and EOF,
     # not a particular segmentation.
     data = b""
     while len(data) <= len(want):
+        if until is not None:
+            sock.settimeout(max(0.001, until - time.monotonic()))
         part = sock.recv(len(want) + 1 - len(data)) if len(data) < len(want) else sock.recv(1)
         if not part:
             break
@@ -60,6 +64,8 @@ def read_message(sock, want):
 
 
 def sender(epoch, uid, gid, pid, group):
+    if epoch == "runtime":
+        return runtime_sender(uid, gid, pid, group)
     expected = {"tcp-host": "host", "tcp-unmanaged": "control"}.get(epoch, "direct")
     if epoch not in EPOCHS and epoch != "tcp-wrong":
         sys.exit("invalid TCP epoch")
@@ -113,6 +119,117 @@ def initial_syn(packet):
         return None
     sport, dport, seq = struct.unpack_from("!HHI", packet, offset)
     return family, socket.inet_ntop(family, src), socket.inet_ntop(family, dst), sport, dport, seq
+
+
+def runtime_target(i):
+    family = V4 if i % 2 else V6
+    return family, DEST[family][0], RUNTIME_PORT + i, f"byway-runtime:{i}".encode("ascii")
+
+
+def runtime_sender(uid, gid, pid, group):
+    if not re.fullmatch(r"/byway-dualstack\.[a-zA-Z0-9]{8}/direct", group):
+        sys.exit("invalid runtime placement")
+    verify = runpy.run_path("/mnt/identity.py")["verify_identity"]
+
+    def identity():
+        with redirect_stdout(sys.stderr):
+            verify("runtime", int(uid), int(gid), int(pid), group)
+
+    identity()
+    print("READY", flush=True)
+    for i in RUNTIME_IDS:
+        command = sys.stdin.readline()
+        if not command:
+            return
+        if command != f"attempt {i}\n":
+            sys.exit("bad runtime attempt ID")
+        identity()
+        family, dst, port, token = runtime_target(i)
+        try:
+            # One deadline across connect, send and reply; no reconnect.
+            until = time.monotonic() + 0.6
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                sock.settimeout(max(0.001, until - time.monotonic()))
+                sock.connect((dst, port))
+                sock.settimeout(max(0.001, until - time.monotonic()))
+                sock.sendall(token)
+                sock.shutdown(socket.SHUT_WR)
+                sock.settimeout(max(0.001, until - time.monotonic()))
+                read_message(sock, REPLY, until)
+            result = "complete"
+        except TimeoutError:
+            result = "timeout"
+        print(f"{i} {result}", flush=True)
+    if sys.stdin.read(1):
+        sys.exit("runtime permits exceeded fixed budget")
+
+
+def runtime_peer(done):
+    from contextlib import ExitStack
+    targets, syns, accepted = {}, {}, set()
+    deadline = time.monotonic() + 21
+    quiet = None
+    with ExitStack() as stack:
+        capture = stack.enter_context(socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(3)))
+        capture.settimeout(0.03)
+        for i in RUNTIME_IDS:
+            family, dst, port, token = runtime_target(i)
+            listener = stack.enter_context(socket.socket(family, socket.SOCK_STREAM))
+            if family == V6:
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            listener.bind((dst, port))
+            listener.listen(1)
+            listener.settimeout(0.12)
+            targets[port] = (i, family, dst, token, listener)
+        print("DUALSTACK event=peer_ready", flush=True)
+        while time.monotonic() < deadline:
+            if os.path.isfile(done):
+                if quiet is None:
+                    quiet = time.monotonic() + 0.25
+                elif time.monotonic() >= quiet:
+                    print(f"DUALSTACK event=runtime_peer_done pid={os.getpid()}", flush=True)
+                    return
+            try:
+                packet, addr = capture.recvfrom(65535)
+            except TimeoutError:
+                continue
+            if addr[0] not in ("directp", "hostpolp") or addr[2] == socket.PACKET_OUTGOING:
+                continue
+            syn = initial_syn(packet)
+            if syn is None:
+                continue
+            family, src, dst, sport, port, seq = syn
+            if port not in targets:
+                sys.exit("unexpected SYN outside fixed runtime attempts")
+            i, expected, target, token, listener = targets[port]
+            direct = addr[0] == "directp"
+            if family != expected or dst != target or src != SOURCE[family][direct]:
+                sys.exit("runtime SYN tuple not from either fixture path")
+            identity = (family, src, dst, sport, seq, addr[0])
+            if i not in syns:
+                syns[i] = identity
+                print(f"DUALSTACK event=runtime_syn id={i} family={4 if family == V4 else 6} "
+                      f"dev={addr[0]} source={src} time={time.monotonic_ns()}", flush=True)
+            elif syns[i] != identity:
+                sys.exit("second distinct SYN identity for runtime attempt")
+            if i in accepted:
+                continue
+            try:
+                conn, remote = listener.accept()
+            except TimeoutError:
+                continue  # retain SYN evidence even without a completion
+            with conn:
+                conn.settimeout(0.15)
+                if remote[:2] != (src, sport) or conn.getsockname()[:2] != (dst, port):
+                    sys.exit("runtime accepted tuple differs from SYN")
+                try:
+                    read_message(conn, token)
+                    conn.sendall(REPLY)
+                except (TimeoutError, ConnectionResetError, BrokenPipeError):
+                    continue
+            accepted.add(i)
+            print(f"DUALSTACK event=runtime_peer_complete id={i}", flush=True)
+    sys.exit("runtime observer deadline")
 
 
 def peer(done):
@@ -182,6 +299,8 @@ def peer(done):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "peer":
         peer(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "runtime-peer":
+        runtime_peer(sys.argv[2])
     elif len(sys.argv) == 7 and sys.argv[1] == "send":
         sender(*sys.argv[2:])
     else:

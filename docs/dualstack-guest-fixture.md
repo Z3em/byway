@@ -38,12 +38,13 @@ sudo sh /mnt/run.sh
 
 For the full suite, replace the second command with
 `sudo sh /mnt/run.sh all`. It runs UDP, TCP, observer-loss, orderly stop,
-then IPv6 notification in fresh isolation for each phase and stops at the
-first failure. On the host, verify the captured serial log with
-`python3 scripts/dualstack/validate_notify_serial.py SERIAL_CAPTURE`; there
-is no need to transcribe guest output. The four-phase block ends with
-`BYWAY_DUALSTACK_ALL_END rc=0`; the full suite ends with
-`BYWAY_IPV6_NOTIFY_SUITE_END rc=0`.
+IPv6 notification, then the foreground runtime prototype. Each phase has
+fresh isolation and the suite stops at the first failure. On the host,
+verify the captured serial log with
+`python3 scripts/dualstack/validate_runtime_serial.py SERIAL_CAPTURE`;
+there is no need to transcribe guest output. The four- and five-phase
+blocks retain their existing trailers; the full suite ends with
+`BYWAY_RUNTIME_SUITE_END rc=0`.
 
 No installs, sudoers changes, payload arguments or guest network uplink. The
 run creates two private network namespaces with synthetic documentation
@@ -168,3 +169,19 @@ gate latched and refused to rearm; independent readback verified both
 families' owned policy absent and foreign policy unchanged before
 teardown. This was induced truncation, not spontaneous queue overflow,
 and does not establish continuous production observation.
+
+## Foreground runtime prototype
+
+The sixth phase passed in the guest. The process handled notification
+wakeups, verified and reconciled policy, and issued fresh TCP permits to
+one placed child. The wrapper injected address changes and independently
+verified outcomes without scheduling attempts. Nine attempts completed
+at the peer: six counted as stable (one per family in each of the three
+states); three were reported as transition or unproved, not counted as
+stable evidence.
+
+The runtime baseline waits for link-local duplicate-address detection and
+compares the unfiltered peer snapshot again at stop. The wrapper verified
+withdrawal of both families, empty direct placement and unchanged foreign
+policy before teardown. This was an orderly guest stop, not a guest fault
+test of the new loop; its fault path was tested separately with seams.

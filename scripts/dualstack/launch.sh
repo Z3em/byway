@@ -11,6 +11,9 @@ case "$2:$3" in
         [[ ${BYWAY_DUALSTACK_PHASE:-} == orderly-stop ]] || exit 41 ;;
     direct:ipv6-notify)
         [[ ${BYWAY_DUALSTACK_PHASE:-} == ipv6-notify ]] || exit 41 ;;
+    direct:runtime)
+        [[ ${BYWAY_DUALSTACK_PHASE:-} == runtime ]] || exit 41
+        probe=tcp.py ;;
     direct:v4first|direct:v6first|direct:roam4|direct:roam6|direct:roam0|host:host|control:unmanaged|absent:absent) ;;
     direct:tcp4|direct:tcp6|direct:tcp0|host:tcp-host|control:tcp-unmanaged|control:tcp-wrong)
         [[ ${BYWAY_DUALSTACK_PHASE:-} == tcp ]] || exit 41

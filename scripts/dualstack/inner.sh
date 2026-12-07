@@ -13,11 +13,12 @@ case "$phase" in
     udp|observer-loss) probe=probe.py ;;
     orderly-stop) probe=probe.py; peer_mode=orderly-peer ;;
     ipv6-notify) probe=probe.py; peer_mode=notify-peer ;;
+    runtime) probe=tcp.py; peer_mode=runtime-peer ;;
     tcp) probe=tcp.py ;;
     *) die phase ;;
 esac
 witnessed=false
-if [[ $phase == observer-loss || $phase == orderly-stop || $phase == ipv6-notify ]]; then witnessed=true; fi
+if [[ $phase == observer-loss || $phase == orderly-stop || $phase == ipv6-notify || $phase == runtime ]]; then witnessed=true; fi
 files=(dual.test "$probe" launch.sh identity.py net.sh topology.sh)
 if $witnessed; then files+=(reap.py); fi
 for f in "${files[@]}"; do
@@ -82,7 +83,7 @@ cleanup() {
     fi
     if [[ -n $work ]]; then
         if [[ -f $work/peer.log ]]; then cat -- "$work/peer.log" || rc=1; fi
-        rm -f -- "$work/"{peer.log,done,baseline,ready,witness,contained,verdict,stop,record.tmp,peer.before,peer.after,initial,deprecated,restored,recovery} &&
+        rm -f -- "$work/"{peer.log,done,baseline,ready,witness,contained,verdict,stop,record.tmp,peer.before,peer.after,initial,deprecated,restored,recovery,attempts,stable_time} &&
             rmdir -- "$work" || rc=1
     fi
     if (( rc != 0 )); then echo 'DUALSTACK failure: discard disposable overlay'; fi
@@ -98,9 +99,12 @@ for group in "$cg" "$cg/direct" "$cg/host" "$cg/control"; do
 done
 setup_dualstack_network
 if $witnessed; then remember_child peer || die peer_identity; fi
-if [[ $phase == ipv6-notify ]]; then
+if [[ $phase == ipv6-notify || $phase == runtime ]]; then
     ip -6 route add 2001:db8:99::2/128 via 2001:db8:20::1 dev hostpol src 2001:db8:20::2 table 1918
     ip -6 rule add pref 519 fwmark 0xf00/0xffffffff lookup 1918
+fi
+if [[ $phase == runtime ]]; then
+    runtime_wait_topology_ready || die runtime_topology_not_ready
 fi
 # Exec so the pidfd held by the roaming controller refers to the observer,
 # not to a shell waiting for it.
@@ -140,10 +144,6 @@ if $witnessed; then
         done
         return 1
     }
-    peer_snapshot() {
-        peer_ip -o link show && peer_ip -o addr show &&
-            peer_ip -4 route show table main && peer_ip -6 route show table main
-    }
     notify_probe_seen() {
         local stage=$1 dev=$2 source=$3 i
         await_record "$stage" || return 1
@@ -161,14 +161,49 @@ if $witnessed; then
         timeout --kill-after=.5s 1s /usr/sbin/ip -6 addr change 2001:db8:10::2/64 dev direct \
             nodad valid_lft forever preferred_lft "$1"
     }
+    runtime_clock() {
+        /usr/bin/python3 -I -S -c 'import time; print(time.monotonic_ns())'
+    }
+    runtime_bracket() {
+        local stage=$1 cutoff i
+        (diagnostic "$stage") || return 1
+        cutoff=$(cat -- "$work/stable_time")
+        [[ $cutoff =~ ^[0-9]+$ ]] || return 1
+        # Observe elapsed attempts only; never grant a permit, and don't
+        # extend a window based on packet ingress or attempt outcome.
+        for ((i=0;i<180;i++)); do
+            if [[ -f $work/attempts ]] &&
+                awk -v cutoff="$cutoff" '$2>cutoff { n++ } END { exit !(n>=2) }' "$work/attempts"; then
+                return 0
+            fi
+            kill -0 "$controller" 2>/dev/null || return 1
+            sleep .02
+        done
+        return 1
+    }
     peer_snapshot >"$work/peer.before" || die peer_baseline
     (diagnostic baseline)
     (run_controller) & controller=$!
     remember_child controller || die controller_identity
     export BYWAY_DUALSTACK_LOSS_CONTROLLER="$controller"
     await_record ready || die missing_parked_child
-    (diagnostic before)
-    if [[ $phase == ipv6-notify ]]; then
+    if [[ $phase != runtime ]]; then (diagnostic before); fi
+    if [[ $phase == runtime ]]; then
+        runtime_bracket initial || die runtime_initial_bracket
+        stamp=$(runtime_clock)
+        echo "DUALSTACK event=runtime_edit stage=deprecated time=$stamp"
+        notify_lifetime 0
+        await_record deprecated || die missing_runtime_deprecation
+        runtime_bracket deprecated || die runtime_deprecated_bracket
+        stamp=$(runtime_clock)
+        echo "DUALSTACK event=runtime_edit stage=restored time=$stamp"
+        notify_lifetime forever
+        await_record restored || die missing_runtime_recovery
+        runtime_bracket restored || die runtime_restored_bracket
+        stamp=$(runtime_clock)
+        echo "DUALSTACK event=runtime_stop_requested time=$stamp controller=$controller"
+        : >"$work/stop"
+    elif [[ $phase == ipv6-notify ]]; then
         notify_probe_seen initial directp 2001:db8:10::2 || die notify_initial_probe
         echo 'DUALSTACK event=ipv6_notify_edit preferred_lft=0'
         notify_lifetime 0
@@ -191,17 +226,23 @@ if $witnessed; then
     fi
     await_record contained || die missing_containment
     peer_snapshot >"$work/peer.after" || die peer_post
-    cmp -s -- "$work/peer.before" "$work/peer.after" || die peer_topology_changed
+    if [[ $phase == runtime ]]; then
+        runtime_peer_snapshot_unchanged "$work/peer.before" "$work/peer.after" || die peer_topology_changed
+    else
+        cmp -s -- "$work/peer.before" "$work/peer.after" || die peer_topology_changed
+    fi
     (diagnostic after)
     # Only the surviving wrapper can issue the success verdict.
     if [[ $phase == orderly-stop ]]; then
         echo "DUALSTACK event=orderly_stop_verdict controller=$controller observer=$observer"
     elif [[ $phase == ipv6-notify ]]; then
         echo "DUALSTACK event=ipv6_notify_verdict controller=$controller observer=$observer"
+    elif [[ $phase == runtime ]]; then
+        echo "DUALSTACK event=runtime_verdict controller=$controller observer=$observer"
     fi
     : >"$work/verdict"
     reap_child controller finish && [[ $reaped_status == 0 ]] || die controller_exit
-    if [[ $phase == orderly-stop || $phase == ipv6-notify ]]; then
+    if [[ $phase == orderly-stop || $phase == ipv6-notify || $phase == runtime ]]; then
         kill -0 "$observer" 2>/dev/null || die observer_exited_before_finish
         : >"$work/done"
         reap_child observer finish && [[ $reaped_status == 0 ]] || die observer_exit
