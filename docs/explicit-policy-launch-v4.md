@@ -111,3 +111,19 @@ failure cases include inherited policy vs explicit host placement,
 single-instance or IPC delegation, existing sockets, mapped IPv4, shared
 DNS, mark/rule conflicts, and route loss during a launch. Treat an
 acknowledged assignment and peer-observed egress as separate evidence.
+
+## Implementation references
+
+- [netleak](https://github.com/MuriloChianfa/netleak#usage) is a reference
+  for cgroup v2/eBPF interface steering, descendant inheritance, and
+  interface-down blocking. Its privileged caller-selected interface is
+  not Byway's protected matched-launch model. Treat its leak-prevention
+  claims as hypotheses for our tests, not evidence about Byway.
+- [OpenSnitch](https://github.com/evilsocket/opensnitch) is a reference for
+  outbound application firewall rules and connection diagnostics.
+  Keep the firewall verdict separate from Byway's choice of route, and
+  don't assume the two tools' rules coexist without verification.
+
+Use them as design and test references, not dependencies. Review licensing
+before reusing code: netleak separates MIT Go code from GPL-3.0-only eBPF/C
+code, and OpenSnitch is GPL-3.0.
