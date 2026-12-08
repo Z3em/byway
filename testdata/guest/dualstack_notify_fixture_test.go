@@ -17,6 +17,7 @@ import (
 
 var dsNotifySource = netip.MustParseAddr("2001:db8:10::2")
 var dsNotifyPreferenceMismatch = errors.New("fresh dump disagrees with expected source preference")
+var dsNotifyObservationGap = errors.New("IPv6 notification receive gap: MSG_TRUNC")
 
 func dsStopAwaitWitness(work string, observerFD int) error {
 	for until := time.Now().Add(4 * time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
@@ -113,6 +114,20 @@ func dsNotifyReadPreference(index uint32, want bool) error {
 // Multicast is only a wakeup. Copy/parse this one datagram; no payload is
 // passed to policy or reused as evidence in a later transition.
 func dsNotifyReceive(fd int, index uint32, want, induceGap bool, wait time.Duration) (bool, error) {
+	size := evMaxPacket
+	if induceGap {
+		size = 1
+	}
+	wake, err := dsNotifyReceiveSized(fd, index, want, size, wait)
+	if induceGap && errors.Is(err, dsNotifyObservationGap) {
+		return true, nil
+	}
+	return wake, err
+}
+
+// The foreground runtime and the protected-launch observer both classify
+// the actual recvmsg result here. Only the guest fault fixture uses size 1.
+func dsNotifyReceiveSized(fd int, index uint32, want bool, size int, wait time.Duration) (bool, error) {
 	deadline := time.Now().Add(wait)
 	for ms := time.Until(deadline); ms > 0; ms = time.Until(deadline) {
 		poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
@@ -126,10 +141,6 @@ func dsNotifyReceive(fd int, index uint32, want, induceGap bool, wait time.Durat
 		if poll[0].Revents != unix.POLLIN {
 			return false, fmt.Errorf("IPv6 notification poll flags %#x", poll[0].Revents)
 		}
-		size := evMaxPacket
-		if induceGap {
-			size = 1 // consume one real queued message, not MSG_PEEK
-		}
 		buf := make([]byte, size)
 		n, flags, src, err := evRecvWatch(fd, buf)
 		if err != nil {
@@ -139,11 +150,8 @@ func dsNotifyReceive(fd int, index uint32, want, induceGap bool, wait time.Durat
 		if !ok || sa.Pid != 0 || sa.Groups != 1<<(unix.RTNLGRP_IPV6_IFADDR-1) || n > size {
 			return false, fmt.Errorf("unexpected IPv6 notification sender: %+v", src)
 		}
-		if induceGap {
-			if n != 1 || flags != unix.MSG_TRUNC {
-				return false, fmt.Errorf("expected real induced MSG_TRUNC: n=%d flags=%#x", n, flags)
-			}
-			return true, nil
+		if flags&unix.MSG_TRUNC != 0 {
+			return false, fmt.Errorf("%w: n=%d flags=%#x", dsNotifyObservationGap, n, flags)
 		}
 		if flags != 0 || n < 16 {
 			return false, fmt.Errorf("unexpected notification size/flags: %d %#x", n, flags)

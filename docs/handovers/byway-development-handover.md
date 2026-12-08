@@ -7,11 +7,14 @@ below supersede older discovery proposals. Test history is retained so it
 is clear which conclusions come from the workstation, which come from a
 fixture, and which are still design work.
 
-**Next implementation:** Build the [v4 opt-in launcher
-prototype](../explicit-policy-launch-v4.md) against the six-phase checkpoint
-`588feed`. Use quick build/smoke checks during implementation, then run the
-full suite against the actual prototype. Do not add a separate guest fault
-phase first. No workstation activation or sudoers installation is approved.
+**Next step:** Production design review only. The final
+[v5 guest-only launcher artifact](../explicit-launch-guest-fixture.md)
+passed all seven phases together in one fresh offline overlay. Both host
+serial validators passed: the runtime phase had six stable attempts and
+three transition/unproved attempts, and the launcher phase had 36
+peer-observed first TCP/UDP paths. Independent orderly-stop and real
+runtime-fault readbacks showed owned state removed and foreign state
+unchanged. No workstation activation or sudoers installation is approved.
 The history below explains how the backend reached this checkpoint; it is
 not the order in which to resume implementation.
 

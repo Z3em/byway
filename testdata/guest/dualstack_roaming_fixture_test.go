@@ -225,7 +225,8 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 	orderly := phase == "orderly-stop"
 	notify := phase == "ipv6-notify"
 	runtimeLab := phase == "runtime"
-	witnessed := loss || orderly || notify || runtimeLab
+	launchV4 := phase == "launch-v4"
+	witnessed := loss || orderly || notify || runtimeLab || launchV4
 	var gate dsRoamGate
 	require := func(err error) {
 		if err != nil {
@@ -370,7 +371,12 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		}
 		return errors.Join(drain, v4, v6)
 	}
+	unsafeToWithdraw := false
 	defer func() {
+		if unsafeToWithdraw {
+			t.Error("V4 launch state uncertain; leave isolated resources for overlay disposal")
+			return
+		}
 		if err := contain(); err != nil {
 			t.Errorf("DUALSTACK roaming containment incomplete; discard overlay: %v", err)
 		}
@@ -576,6 +582,21 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		check(slices.Equal(got, want), fmt.Sprintf("M1 packet mark counts %v, want %v", got, want))
 	}
 	neither, only4, only6, both := dsRoamPair{}, dsRoamPair{true, false}, dsRoamPair{false, true}, dsRoamPair{true, true}
+	if launchV4 {
+		start4(verify(both, neither))
+		dsLaunchV4Run(t, cg, func() { start6(verify(both, only4)) },
+			func(v6 bool) {
+				if v6 {
+					verify(both, both)
+				} else {
+					verify(both, only4)
+				}
+			},
+			func() { require(errors.Join(stop4(), stop6())); verify(both, neither) },
+			func() { start4(verify(both, neither)); start6(verify(both, only4)) },
+			uint32(index), contain, &unsafeToWithdraw)
+		return
+	}
 	if runtimeLab {
 		fd, err := dsNotifyOpen()
 		require(err)

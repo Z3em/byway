@@ -18,8 +18,8 @@ Source map:
 - [`testdata/guest/`](testdata/guest/): opt-in functional fixtures.
 - [`testdata/archive/ipv6/`](testdata/archive/ipv6/): offline v1 planner and
   contract tests, not part of the default build or test run.
-- [Explicit policy launch v4](docs/explicit-policy-launch-v4.md): the next
-  prototype, not yet implemented.
+- [Explicit policy launch v5](docs/explicit-policy-launch-v5.md): the
+  guest-only launcher prototype contract.
 
 ## 🤔 Problem
 

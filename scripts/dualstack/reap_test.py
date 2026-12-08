@@ -10,6 +10,20 @@ import reap
 
 
 class ReapTest(unittest.TestCase):
+    def test_launcher_phase_can_reap_only_through_the_fixed_wrapper(self):
+        argv = ["/mnt/reap.py", "23", "456", "abort"]
+        env = {"BYWAY_IPV6_LAB": "disposable-qemu", "BYWAY_DUALSTACK_PHASE": "launch-v4"}
+        with (patch.object(sys, "argv", argv), patch.dict(os.environ, env, clear=True),
+              patch.object(reap.os, "geteuid", return_value=0),
+              patch.object(reap.os, "getppid", return_value=22),
+              patch.object(reap, "reapable", return_value=0) as run):
+            self.assertEqual(reap.main(), 0)
+            run.assert_called_once_with(23, 456, 22, True)
+            run.reset_mock()
+            with patch.dict(os.environ, {"BYWAY_DUALSTACK_PHASE": "unknown"}), patch("sys.stderr"):
+                self.assertEqual(reap.main(), 2)
+            run.assert_not_called()
+
     def child(self, code, stdin=None):
         proc = subprocess.Popen([sys.executable, "-c", code], stdin=stdin,
                                 stdout=subprocess.PIPE, text=True)

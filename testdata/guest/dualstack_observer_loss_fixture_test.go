@@ -276,7 +276,7 @@ func dsLossSnapshot(cg, namespace string) (dsLossBaseline, error) {
 		{"-4", "route", "show", "table", "1818"}, {"-4", "rule", "show", "pref", "500"},
 	}
 	phase := os.Getenv("BYWAY_DUALSTACK_PHASE")
-	if phase == "ipv6-notify" || phase == "runtime" {
+	if phase == "ipv6-notify" || phase == "runtime" || phase == "launch-v4" {
 		queries = append(queries, []string{"-6", "route", "show", "table", "1918"}, []string{"-6", "rule", "show", "pref", "519"})
 	}
 	for _, args := range queries {

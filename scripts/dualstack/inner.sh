@@ -14,13 +14,15 @@ case "$phase" in
     orderly-stop) probe=probe.py; peer_mode=orderly-peer ;;
     ipv6-notify) probe=probe.py; peer_mode=notify-peer ;;
     runtime) probe=tcp.py; peer_mode=runtime-peer ;;
+    launch-v4) probe=launch-v4-peer.py; peer_mode=launch-v4-peer ;;
     tcp) probe=tcp.py ;;
     *) die phase ;;
 esac
 witnessed=false
-if [[ $phase == observer-loss || $phase == orderly-stop || $phase == ipv6-notify || $phase == runtime ]]; then witnessed=true; fi
+if [[ $phase == observer-loss || $phase == orderly-stop || $phase == ipv6-notify || $phase == runtime || $phase == launch-v4 ]]; then witnessed=true; fi
 files=(dual.test "$probe" launch.sh identity.py net.sh topology.sh)
 if $witnessed; then files+=(reap.py); fi
+if [[ $phase == launch-v4 ]]; then files+=(tcp.py v4-launch v4-stub direct-probe host-probe); fi
 for f in "${files[@]}"; do
     [[ $(findmnt -rn -T "/mnt/$f" -t iso9660 -o TARGET) == /mnt ]] || die file
 done
@@ -28,6 +30,16 @@ source /mnt/net.sh
 source /mnt/topology.sh
 network_guard || die namespace
 protected() { [[ $(stat -c '%u:%g:%a' -- "$1") == 0:0:[57][0145][0145] ]]; }
+if [[ $phase == launch-v4 ]]; then
+    for f in /mnt /mnt/{v4-launch,v4-stub,direct-probe,host-probe}; do
+        meta=$(stat -c '%u:%g:%a' -- "$f") || die launch_media_stat
+        if [[ $meta != 0:0:[57][0145][0145] ]]; then
+            echo "DUALSTACK launch media anchor $f has uid:gid:mode $meta; mount with -o ro,uid=0,gid=0" >&2
+            die launch_media_owner
+        fi
+    done
+    [[ $(< /proc/sys/fs/suid_dumpable) == 0 ]] || die launch_requires_suid_dumpable_zero
+fi
 [[ $(findmnt -rn -M /sys/fs/cgroup -o FSTYPE) == cgroup2 ]] || die cgroup2
 protected /sys/fs/cgroup || die cgroup_root
 work= cg= observer= peer= peerfd= controller=
@@ -83,7 +95,7 @@ cleanup() {
     fi
     if [[ -n $work ]]; then
         if [[ -f $work/peer.log ]]; then cat -- "$work/peer.log" || rc=1; fi
-        rm -f -- "$work/"{peer.log,done,baseline,ready,witness,contained,verdict,stop,record.tmp,peer.before,peer.after,initial,deprecated,restored,recovery,attempts,stable_time} &&
+        rm -f -- "$work/"{peer.log,done,baseline,ready,witness,contained,verdict,stop,record.tmp,peer.before,peer.after,initial,deprecated,restored,recovery,attempts,stable_time,launch_orderly,launch_orderly_ack,launch_fault_armed} &&
             rmdir -- "$work" || rc=1
     fi
     if (( rc != 0 )); then echo 'DUALSTACK failure: discard disposable overlay'; fi
@@ -99,11 +111,11 @@ for group in "$cg" "$cg/direct" "$cg/host" "$cg/control"; do
 done
 setup_dualstack_network
 if $witnessed; then remember_child peer || die peer_identity; fi
-if [[ $phase == ipv6-notify || $phase == runtime ]]; then
+if [[ $phase == ipv6-notify || $phase == runtime || $phase == launch-v4 ]]; then
     ip -6 route add 2001:db8:99::2/128 via 2001:db8:20::1 dev hostpol src 2001:db8:20::2 table 1918
     ip -6 rule add pref 519 fwmark 0xf00/0xffffffff lookup 1918
 fi
-if [[ $phase == runtime ]]; then
+if [[ $phase == runtime || $phase == launch-v4 ]]; then
     runtime_wait_topology_ready || die runtime_topology_not_ready
 fi
 # Exec so the pidfd held by the roaming controller refers to the observer,
@@ -186,6 +198,28 @@ if $witnessed; then
     (run_controller) & controller=$!
     remember_child controller || die controller_identity
     export BYWAY_DUALSTACK_LOSS_CONTROLLER="$controller"
+    if [[ $phase == launch-v4 ]]; then
+        await_record launch_orderly || die launch_v4_orderly
+        (diagnostic launch_orderly)
+        peer_snapshot >"$work/peer.after" || die peer_post
+        runtime_peer_snapshot_unchanged "$work/peer.before" "$work/peer.after" || die peer_topology_changed
+        echo 'V4 event=independent_peer stage=orderly foreign=unchanged'
+        : >"$work/launch_orderly_ack"
+        await_record launch_fault_armed || die launch_v4_observer_not_armed
+        echo 'V4 event=independent_stimulus pending=true source=wrapper'
+        notify_lifetime forever
+        await_record contained || die launch_v4_containment
+        reap_child controller finish && [[ $reaped_status == 0 ]] || die controller_exit
+        (diagnostic after)
+        peer_snapshot >"$work/peer.after" || die peer_post
+        runtime_peer_snapshot_unchanged "$work/peer.before" "$work/peer.after" || die peer_topology_changed
+        echo 'V4 event=independent_peer stage=fault foreign=unchanged'
+        : >"$work/done"
+        reap_child observer finish && [[ $reaped_status == 0 ]] || die observer_exit
+        grep -qx 'V4 event=peer_done count=36' "$work/peer.log" || die launch_v4_peer
+        echo 'V4 event=pass'
+        exit 0
+    fi
     await_record ready || die missing_parked_child
     if [[ $phase != runtime ]]; then (diagnostic before); fi
     if [[ $phase == runtime ]]; then

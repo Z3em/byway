@@ -1,6 +1,7 @@
 # Explicit policy launch — v4 design brief
 
-Status: agreed direction, not implemented. This supersedes the
+Status: historical direction, superseded for the launcher boundary by the
+[v5 guest prototype contract](explicit-policy-launch-v5.md). V4 superseded the
 sudo-centered launch direction in [M2 v1](m2-v1.md) for new work. The
 [v3 routing contract](dualstack-explicit-v3.md) and the [verified guest
 checkpoint](dualstack-guest-fixture.md) remain the backend and test history;

@@ -32,19 +32,25 @@ Attach as the guest CD. From the normal guest user's TTY (existing sudo only),
 mount the CD read-only at `/mnt` using the guest's CD device (commonly `sr0`):
 
 ```sh
-sudo mount -o ro /dev/sr0 /mnt
+sudo mount -t iso9660 -o ro,uid=0,gid=0 /dev/sr0 /mnt
 sudo sh /mnt/run.sh
 ```
 
-For the full suite, replace the second command with
-`sudo sh /mnt/run.sh all`. It runs UDP, TCP, observer-loss, orderly stop,
-IPv6 notification, then the foreground runtime prototype. Each phase has
-fresh isolation and the suite stops at the first failure. On the host,
+The launcher requires the guest to see the media and native binaries as
+root-owned. The explicit `uid=0,gid=0` avoids inheriting a guest mount
+default that maps the volume to the ordinary user.
+
+With no arguments, `run.sh` runs UDP, TCP, observer-loss, orderly stop,
+IPv6 notification, the foreground runtime prototype, and then the
+[protected launcher phase](explicit-launch-guest-fixture.md). Each phase
+has fresh isolation and the suite stops at the first failure. Pass `all`
+for only the historical six phases, or `udp` for the first phase alone.
+On the host,
 verify the captured serial log with
 `python3 scripts/dualstack/validate_runtime_serial.py SERIAL_CAPTURE`;
 there is no need to transcribe guest output. The four- and five-phase
-blocks retain their existing trailers; the full suite ends with
-`BYWAY_RUNTIME_SUITE_END rc=0`.
+blocks retain their existing trailers; the historical six-phase frame ends
+with `BYWAY_RUNTIME_SUITE_END rc=0`. Validate the launcher frame separately.
 
 No installs, sudoers changes, payload arguments or guest network uplink. The
 run creates two private network namespaces with synthetic documentation
