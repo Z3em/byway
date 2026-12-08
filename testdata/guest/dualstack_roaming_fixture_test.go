@@ -226,7 +226,8 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 	notify := phase == "ipv6-notify"
 	runtimeLab := phase == "runtime"
 	launchV4 := phase == "launch-v4"
-	witnessed := loss || orderly || notify || runtimeLab || launchV4
+	launchV7 := phase == "launch-v7"
+	witnessed := loss || orderly || notify || runtimeLab || launchV4 || launchV7
 	var gate dsRoamGate
 	require := func(err error) {
 		if err != nil {
@@ -374,7 +375,11 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 	unsafeToWithdraw := false
 	defer func() {
 		if unsafeToWithdraw {
-			t.Error("V4 launch state uncertain; leave isolated resources for overlay disposal")
+			if launchV7 {
+				t.Error("V7 launch state uncertain; leave isolated resources for overlay disposal")
+			} else {
+				t.Error("V4 launch state uncertain; leave isolated resources for overlay disposal")
+			}
 			return
 		}
 		if err := contain(); err != nil {
@@ -582,6 +587,18 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 		check(slices.Equal(got, want), fmt.Sprintf("M1 packet mark counts %v, want %v", got, want))
 	}
 	neither, only4, only6, both := dsRoamPair{}, dsRoamPair{true, false}, dsRoamPair{false, true}, dsRoamPair{true, true}
+	if launchV7 {
+		start4(verify(both, neither))
+		dsLaunchV7Run(t, cg, func() { start6(verify(both, only4)) },
+			func(v6 bool) {
+				if v6 {
+					verify(both, both)
+				} else {
+					verify(both, only4)
+				}
+			}, &unsafeToWithdraw)
+		return
+	}
 	if launchV4 {
 		start4(verify(both, neither))
 		dsLaunchV4Run(t, cg, func() { start6(verify(both, only4)) },

@@ -19,7 +19,11 @@ Source map:
 - [`testdata/archive/ipv6/`](testdata/archive/ipv6/): offline v1 planner and
   contract tests, not part of the default build or test run.
 - [Explicit policy launch v5](docs/explicit-policy-launch-v5.md): the
-  guest-only launcher prototype contract.
+  verified guest-only launcher contract.
+- [Explicit policy launch v6](docs/explicit-policy-launch-v6.md): the
+  unwired stricter production proposal.
+- [Explicit policy launch v7](docs/explicit-policy-launch-v7.md): the
+  desktop prototype; one fixed GNOME Wayland probe verified offline.
 
 ## 🤔 Problem
 

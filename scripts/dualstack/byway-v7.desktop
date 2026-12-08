@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Byway V7 Fixed Wayland Probe
+Exec=/mnt/v7-launch
+Terminal=false
+DBusActivatable=false

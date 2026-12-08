@@ -288,6 +288,13 @@ func TestDualStackGuest(t *testing.T) {
 	member, err := os.ReadFile("/proc/self/cgroup")
 	must(err)
 	phase := os.Getenv("BYWAY_DUALSTACK_PHASE")
+	if phase == "launch-v7" {
+		must(netlink.SetSocketTimeout(dsRoamAge))
+		if os.Getenv("BYWAY_DUALSTACK_LOSS_ACTION") != "" {
+			must(dsLaunchV7Diagnostic(cg, current, strings.TrimSpace(string(member))))
+			return
+		}
+	}
 	if phase == "observer-loss" || phase == "orderly-stop" || phase == "ipv6-notify" || phase == "runtime" || phase == "launch-v4" {
 		must(netlink.SetSocketTimeout(dsRoamAge))
 		if os.Getenv("BYWAY_DUALSTACK_LOSS_ACTION") != "" {
@@ -310,7 +317,7 @@ func TestDualStackGuest(t *testing.T) {
 	cfg := dsConfig()
 	must(cfg.validate(time.Second))
 
-	if phase == "tcp" || phase == "observer-loss" || phase == "orderly-stop" || phase == "ipv6-notify" || phase == "runtime" || phase == "launch-v4" {
+	if phase == "tcp" || phase == "observer-loss" || phase == "orderly-stop" || phase == "ipv6-notify" || phase == "runtime" || phase == "launch-v4" || phase == "launch-v7" {
 		dsRoamingGuest(t, cg, ns, info, dl.Attrs().Index, cfg)
 		return
 	}

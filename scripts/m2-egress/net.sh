@@ -19,7 +19,9 @@ network_guard() {
 setup_network() {
     local i peer_ns side prefix
     network_guard || return 1
-    unshare --net -- sleep 60 & peer=$!
+    local lifetime=60
+    if [[ ${BYWAY_DUALSTACK_PHASE:-} == launch-v7 ]]; then lifetime=82; fi
+    unshare --net -- sleep "$lifetime" & peer=$!
     for ((i=0;i<100;i++)); do
         peer_ns=$(readlink "/proc/$peer/ns/net" 2>/dev/null || :)
         [[ $peer_ns == net:\[* && $peer_ns != "$(readlink /proc/self/ns/net)" &&

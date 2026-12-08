@@ -7,7 +7,13 @@ below supersede older discovery proposals. Test history is retained so it
 is clear which conclusions come from the workstation, which come from a
 fixture, and which are still design work.
 
-**Next step:** Production design review only. The final
+**Current checkpoint:** The [v7 offline desktop probe](../desktop-launch-guest-fixture.md)
+passed with both windows independently observed in QEMU and all twelve
+first TCP/UDP paths validated. The pinned probe executed as the ordinary
+guest user; isolated cleanup preserved foreign state. Full v7 daemon
+death and real desktop apps are unverified. Keep the production listener
+unwired and retain the stricter [v6 proposal](../explicit-policy-launch-v6.md)
+for comparison. The final
 [v5 guest-only launcher artifact](../explicit-launch-guest-fixture.md)
 passed all seven phases together in one fresh offline overlay. Both host
 serial validators passed: the runtime phase had six stable attempts and
