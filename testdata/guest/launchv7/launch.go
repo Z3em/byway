@@ -377,7 +377,9 @@ func (r *Release) abort() error {
 
 // Fixture runs inside the controller only. Neither mode is selectable from IPC.
 type Fixture struct {
-	BeforeFinal     func()
+	// BeforeFinal borrows the exact child's pidfd after P and placement
+	// verification, while this turn still exclusively owns the permit gate.
+	BeforeFinal     func(pid, pidfd int, deadline int64)
 	FailAfterPermit bool
 	DropReply       bool
 }
@@ -506,7 +508,7 @@ func (s *Server) Turn(ctx context.Context, fixture Fixture) (msg string, release
 		return deny("placement")
 	}
 	if fixture.BeforeFinal != nil {
-		fixture.BeforeFinal()
+		fixture.BeforeFinal(r.PID(), fd, deadline)
 	}
 	if reason := final(ctx, fds[:3], deadline, s.verify); reason != "" {
 		return deny(reason)

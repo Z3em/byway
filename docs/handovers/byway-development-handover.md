@@ -10,8 +10,10 @@ fixture, and which are still design work.
 **Current checkpoint:** The [v7 offline desktop probe](../desktop-launch-guest-fixture.md)
 passed with both windows independently observed in QEMU and all twelve
 first TCP/UDP paths validated. The pinned probe executed as the ordinary
-guest user; isolated cleanup preserved foreign state. Full v7 daemon
-death and real desktop apps are unverified. Keep the production listener
+guest user; isolated cleanup preserved foreign state. The separate v7
+pending-controller-death run also passed: no permit, probe exec, or
+fallback, and owned resources removed. Real desktop apps remain
+unverified. Keep the production listener
 unwired and retain the stricter [v6 proposal](../explicit-policy-launch-v6.md)
 for comparison. The final
 [v5 guest-only launcher artifact](../explicit-launch-guest-fixture.md)
