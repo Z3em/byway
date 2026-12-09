@@ -80,10 +80,18 @@ static int identity(void) {
     ID_CHECK(117,n>0 && n<(long)sizeof membership-1);
     ID_CHECK(243,close(fd)==0);
     membership[n]=0;
+#ifdef BYWAY_V10
+    const char prefix[]="0::/byway-v9.";
+    ID_CHECK(118,!strncmp(membership,prefix,sizeof prefix-1));
+    const char *nonce=membership+sizeof prefix-1;
+    ID_CHECK(121,strspn(nonce,"0123456789abcdef")==32 && !strcmp(nonce+32,"/direct\n"));
+    return 1;
+#else
     ID_CHECK(118,!strncmp(membership,"0::/byway-dualstack.",20));
     const char *suffix=strrchr(membership,'/');
     ID_CHECK(121,suffix && (!strcmp(suffix,"/direct\n") || !strcmp(suffix,"/control\n")));
     return !strcmp(suffix,"/direct\n");
+#endif
 }
 
 static void traffic(void) {

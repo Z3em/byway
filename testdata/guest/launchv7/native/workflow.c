@@ -1,4 +1,4 @@
-/* Only compiled into the v8 offline CD. Reuse the native dropped-context
+/* Only compiled into offline media. Reuse the native dropped-context
    checks, without calling or retaining the old probe's entry point. */
 #define main historical_probe
 #define ID_CHECK(stage, ok) do { if (!(ok)) _exit(stage); } while (0)
@@ -76,7 +76,11 @@ static int verified(const char *data, ssize_t len) {
 #define WORKFLOW_MAIN main
 #endif
 int WORKFLOW_MAIN(int argc,char **argv,char **env) {
+#ifdef BYWAY_V10
+    if (!(argc==1 && !strcmp(argv[0],"/mnt/v10-workflow") &&
+#else
     if (!(argc==1 && !strcmp(argv[0],"/mnt/v7-probe") &&
+#endif
           env[0] && !strcmp(env[0],"XDG_RUNTIME_DIR=/run/user/1000") &&
           env[1] && !strcmp(env[1],"WAYLAND_DISPLAY=wayland-0") && !env[2]))
         return 119;

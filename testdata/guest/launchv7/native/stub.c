@@ -39,7 +39,11 @@ static void token(char want, int64_t deadline) {
 int main(int argc,char **argv,char **env) {
     /* FDs 0..2 are /dev/null, 3 cgroup anchor, 4 inert read-only pinned
        probe, 5 private gate, 6 pinned stub execution handle. */
+#ifdef BYWAY_V10
+    check(argc==4 && !env[0] && getuid()==0 && geteuid()==0 &&
+#else
     check(argc==5 && !env[0] && getuid()==0 && geteuid()==0 &&
+#endif
           syscall(SYS_close_range,6u,~0u,0u)==0);
     char *end;
     long capmax=strtol(argv[1],&end,10);
@@ -76,9 +80,14 @@ int main(int argc,char **argv,char **env) {
         check(!(caps[i].effective|caps[i].permitted|caps[i].inheritable));
     check(getgroups(0,NULL)==0 && getuid()==1000 && geteuid()==1000 &&
           getgid()==1000 && getegid()==1000 && prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1);
+#ifdef BYWAY_V10
+    check(chdir("/")==0);
+    char *const args[]={"/mnt/v10-workflow",NULL};
+#else
     if (!strcmp(argv[4],"fail")) _exit(126); /* fixed guest test injection */
     check(!strcmp(argv[4],"probe") && chdir("/")==0);
     char *const args[]={"/mnt/v7-probe",NULL};
+#endif
     char *const profile[]={"XDG_RUNTIME_DIR=/run/user/1000","WAYLAND_DISPLAY=wayland-0",NULL};
     syscall(SYS_execveat,4,"",args,profile,AT_EMPTY_PATH);
     _exit(126);

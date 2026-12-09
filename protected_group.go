@@ -82,6 +82,10 @@ func protectedOwnedGroup(f *os.File) (uint64, error) {
 }
 
 func protectedEmptyGroup(f *os.File) error {
+	return protectedGroupMembers(f, "")
+}
+
+func protectedGroupMembers(f *os.File, expected string) error {
 	if _, err := protectedOwnedGroup(f); err != nil {
 		return err
 	}
@@ -94,9 +98,12 @@ func protectedEmptyGroup(f *os.File) error {
 	if err := unix.Fstat(fd, &st); err != nil || st.Uid != 0 || st.Gid != 0 || st.Mode != unix.S_IFREG|0644 {
 		return fmt.Errorf("cgroup.procs authority unavailable: %v", err)
 	}
-	var b [1]byte
-	if n, err := unix.Read(fd, b[:]); err != nil || n != 0 {
-		return fmt.Errorf("owned cgroup is not verified empty: %v", err)
+	var b [64]byte
+	if n, err := unix.Read(fd, b[:]); err != nil || string(b[:n]) != expected {
+		return fmt.Errorf("owned cgroup membership differs from expected: %v", err)
+	}
+	if n, err := unix.Read(fd, b[:1]); err != nil || n != 0 {
+		return fmt.Errorf("owned cgroup membership not complete: %v", err)
 	}
 	return nil
 }

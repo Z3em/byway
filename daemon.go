@@ -29,6 +29,11 @@ func NewDaemon(configPath string, logger *slog.Logger) *Daemon {
 
 // Run starts the daemon and blocks until ctx is cancelled.
 func (d *Daemon) Run(ctx context.Context) error {
+	if d.configPath == v10GrantPath {
+		// Only the anchored, byte-pinned grant is accepted for preflight.
+		// Do not parse a pathname and then reopen a different object.
+		return d.runLocked(ctx, &Config{Protected: &ProtectedConfig{UID: 1000, GID: 1000, Preset: "direct"}}, lockDaemonCgroupRoot)
+	}
 	cfg, err := LoadConfig(d.configPath)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -49,6 +54,9 @@ func (d *Daemon) runLocked(ctx context.Context, cfg *Config, acquire func() (fun
 		return err
 	}
 	if cfg.Protected != nil {
+		if d.configPath == v10GrantPath {
+			return runV10Preflight(ctx, d.logger)
+		}
 		return runProtected(ctx, d.configPath, d.logger)
 	}
 	d.config = cfg

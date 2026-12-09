@@ -379,10 +379,19 @@ func (b *protectedBackend) establish(ctx context.Context) error {
 }
 
 func (b *protectedBackend) verify() error {
-	now := time.Now()
 	if err := protectedWatchQuiet(b.watch); err != nil {
 		return err
 	}
+	if err := b.readback(""); err != nil {
+		return err
+	}
+	return protectedWatchQuiet(b.watch)
+}
+
+// No watch consumption here. The serialized owner observes the watch
+// independently while a preflight readback is in progress.
+func (b *protectedBackend) readback(member string) error {
+	now := time.Now()
 	t, err := protectedObserve(b.config)
 	if err != nil {
 		return err
@@ -390,11 +399,9 @@ func (b *protectedBackend) verify() error {
 	if !reflect.DeepEqual(t, b.top) {
 		return fmt.Errorf("fixed topology or IPv4 plan changed")
 	}
-	if err := errors.Join(b.group.verify(), b.v4.check(true, true), protectedNFTCheck(b.nft),
+	if err := errors.Join(protectedEmptyGroup(b.group.parent), protectedGroupMembers(b.group.direct, member),
+		b.v4.check(true, true), protectedNFTCheck(b.nft),
 		b.v6.check(true, true), protectedHookCheck(b.group.direct, b.hookID), t.paths(true)); err != nil {
-		return err
-	}
-	if err := protectedWatchQuiet(b.watch); err != nil {
 		return err
 	}
 	if time.Since(now) >= protectedAge {
