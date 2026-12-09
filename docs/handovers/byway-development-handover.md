@@ -7,7 +7,13 @@ below supersede older discovery proposals. Test history is retained so it
 is clear which conclusions come from the workstation, which come from a
 fixture, and which are still design work.
 
-**Current checkpoint:** The separate [v8 offline download fixture](../download-guest-fixture.md)
+**Current work:** The [v9 offline daemon backend witness](../offline-daemon-launch-v9.md)
+passed in a fresh guest using the normal `byway` binary. Independent
+readback confirmed both families ready and owned-only cleanup after
+orderly stop and an IPv6 topology fault, with admission absent
+throughout. There is no v9 launch, dialog, or packet egress result.
+
+**Last verified routed checkpoint:** The separate [v8 offline download fixture](../download-guest-fixture.md)
 builds reproducibly and passed in a fresh GNOME Wayland guest. QEMU
 captured ordinary and protected `curl` → Zenity completion dialogs.
 The serial validator correlated the same fixed IPv4/TCP download with

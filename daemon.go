@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -32,11 +33,39 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
+	return d.runLocked(ctx, cfg, lockDaemonCgroupRoot)
+}
+
+func (d *Daemon) runLocked(ctx context.Context, cfg *Config, acquire func() (func() error, error)) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	unlock, err := acquire()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if cfg.Protected != nil {
+		return runProtected(ctx, d.configPath, d.logger)
+	}
 	d.config = cfg
 	if cfg.M1 != nil {
 		return runM1(ctx, d.configPath, cfg, d.logger)
 	}
+	return d.runLegacy(ctx, cfg)
+}
 
+func (d *Daemon) runLegacy(ctx context.Context, cfg *Config) (err error) {
+	// Preserve legacy's prior graceful-only teardown trigger, but run
+	// teardown before releasing the common startup interlock.
+	defer func() {
+		if err == nil || errors.Is(err, context.Canceled) {
+			d.shutdownLegacy()
+		}
+	}()
 	// Create cgroup.
 	cgroupID, err := CreateCgroup()
 	if err != nil {
@@ -130,6 +159,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 // handleConfigChange is called serially from the config watcher goroutine.
 func (d *Daemon) handleConfigChange(newCfg *Config) {
+	if newCfg.Protected != nil {
+		d.logger.Warn("switching to protected mode requires restart; keeping legacy configuration")
+		return
+	}
 	if newCfg.M1 != nil {
 		d.logger.Warn("switching to M1 requires restart; keeping legacy configuration")
 		return
@@ -161,11 +194,8 @@ func (d *Daemon) handleConfigChange(newCfg *Config) {
 	d.config = newCfg
 }
 
-// Shutdown tears down all infrastructure in reverse order.
-func (d *Daemon) Shutdown() {
-	if d.config == nil || d.config.M1 != nil {
-		return
-	}
+// shutdownLegacy tears down legacy infrastructure under the startup lock.
+func (d *Daemon) shutdownLegacy() {
 	d.logger.Info("shutting down")
 
 	if d.nft != nil {

@@ -152,31 +152,14 @@ func (p *m1Policy) reconcile() (err error) {
 }
 
 func m1Reload(old, next *Config) error {
-	if next.Interface != old.Interface || !reflect.DeepEqual(next.M1, old.M1) || !reflect.DeepEqual(next.Apps, old.Apps) {
+	if next.Protected != nil || next.Interface != old.Interface || !reflect.DeepEqual(next.M1, old.M1) || !reflect.DeepEqual(next.Apps, old.Apps) {
 		return fmt.Errorf("M1 interface, mode, app list, and policy are immutable while running; restart required")
 	}
 	return nil
 }
 
 func runM1(ctx context.Context, configPath string, cfg *Config, logger *slog.Logger) (err error) {
-	// Serialize M1 instances on this cgroup v2 mount without leaving a lock
-	// file in cgroupfs. The legacy mode is not safe to run alongside M1.
-	const root = "/sys/fs/cgroup"
-	lock, err := os.Open(root)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	var fs unix.Statfs_t
-	if err := unix.Fstatfs(int(lock.Fd()), &fs); err != nil {
-		return err
-	}
-	if fs.Type != unix.CGROUP2_SUPER_MAGIC {
-		return fmt.Errorf("M1 needs cgroup v2 at %s", root)
-	}
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return fmt.Errorf("acquiring M1 cgroup lock: %w", err)
-	}
+	// Invoked only by Daemon under the common startup interlock.
 	p := &m1Policy{cfg: cfg}
 	if _, _, err := p.check(); err != nil {
 		return err
@@ -188,7 +171,7 @@ func runM1(ctx context.Context, configPath string, cfg *Config, logger *slog.Log
 	if err != nil {
 		return err
 	}
-	group := filepath.Join(root, m1NFTPrefix+nonce)
+	group := filepath.Join(cgroupRoot, m1NFTPrefix+nonce)
 	if err := os.Mkdir(group, 0755); err != nil {
 		return err
 	}

@@ -25,7 +25,6 @@ func main() {
 	}
 
 	daemon := NewDaemon(*configPath, logger)
-	defer daemon.Shutdown()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), unix.SIGINT, unix.SIGTERM)
 	defer cancel()

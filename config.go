@@ -12,10 +12,19 @@ import (
 )
 
 type Config struct {
-	Interface string    `toml:"interface"`
-	Reconcile Duration  `toml:"reconcile"`
-	Apps      []string  `toml:"apps"`
-	M1        *M1Config `toml:"m1"`
+	Interface string           `toml:"interface"`
+	Reconcile Duration         `toml:"reconcile"`
+	Apps      []string         `toml:"apps"`
+	M1        *M1Config        `toml:"m1"`
+	Protected *ProtectedConfig `toml:"protected"`
+}
+
+// ProtectedConfig selects the fixed offline direct preset at startup only.
+// Its presence is opt-in; absent grants do not change legacy/M1 selection.
+type ProtectedConfig struct {
+	UID    uint32 `toml:"uid"`
+	GID    uint32 `toml:"gid"`
+	Preset string `toml:"preset"`
 }
 
 // Duration wraps time.Duration for TOML unmarshaling.
@@ -34,6 +43,22 @@ func LoadConfig(path string) (*Config, error) {
 	md, err := toml.DecodeFile(path, &cfg)
 	if err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
+	}
+	if cfg.Protected != nil {
+		// Check presence, not effective values: an empty legacy app list,
+		// zero interval, or empty M1 table still makes this a mixed file.
+		for _, key := range []string{"interface", "apps", "reconcile", "m1"} {
+			if md.IsDefined(key) {
+				return nil, fmt.Errorf("protected mode cannot be combined with %s", key)
+			}
+		}
+		if keys := md.Undecoded(); len(keys) != 0 {
+			return nil, fmt.Errorf("unknown protected configuration keys: %v", keys)
+		}
+		if p := cfg.Protected; p.UID != 1000 || p.GID != 1000 || p.Preset != "direct" {
+			return nil, fmt.Errorf("protected mode requires uid=1000, gid=1000 and preset=\"direct\"")
+		}
+		return &cfg, nil
 	}
 	if cfg.Interface == "" {
 		return nil, fmt.Errorf("interface is required")

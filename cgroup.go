@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const cgroupPath = "/sys/fs/cgroup/byway"
+const cgroupPath = cgroupRoot + "/byway"
 
 // CreateCgroup creates the byway cgroup directory.
 // Returns the cgroup ID (inode number) used by nftables for matching.

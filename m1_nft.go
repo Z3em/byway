@@ -66,6 +66,8 @@ type m1NFT struct {
 	conn  *nftables.Conn
 	raw   *nl.Conn
 	rules map[string]int
+	// Opt-in for the protected backend's full ordered readback.
+	expected map[string][][]expr.Any
 }
 
 // The nftables dependency does not expose NFT_TABLE_F_OWNER in CreateTable.
@@ -73,6 +75,10 @@ type m1NFT struct {
 // uses for the chain/rule transaction. The kernel protects it from other
 // sockets and removes it when this socket closes, even after a crash.
 func m1OwnedTable(name string) (*m1NFT, error) {
+	return m1OwnedTableFor(name, 5*time.Second)
+}
+
+func m1OwnedTableFor(name string, budget time.Duration) (*m1NFT, error) {
 	var raw *nl.Conn
 	n, err := nftables.New(nftables.AsLasting(), nftables.WithSockOptions(func(c *nl.Conn) error {
 		raw = c
@@ -85,7 +91,7 @@ func m1OwnedTable(name string) (*m1NFT, error) {
 		_ = n.CloseLasting()
 		return nil, err
 	}
-	if err := raw.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := raw.SetDeadline(time.Now().Add(budget)); err != nil {
 		return fail(err)
 	}
 	const ownerFlag = 2 // NFT_TABLE_F_OWNER, without NFT_TABLE_F_PERSIST
@@ -145,6 +151,9 @@ func (p *m1NFT) render(c M1Config, t m1Topology, enroll []expr.Any) {
 	})
 	add := func(chain *nftables.Chain, exprs []expr.Any) {
 		p.rules[chain.Name]++
+		if p.expected != nil {
+			p.expected[chain.Name] = append(p.expected[chain.Name], exprs)
+		}
 		n.AddRule(&nftables.Rule{
 			Table: p.table, Chain: chain, Exprs: exprs,
 			UserData: p.tag(chain.Name, p.rules[chain.Name]),
@@ -206,8 +215,12 @@ func (p *m1NFT) render(c M1Config, t m1Topology, enroll []expr.Any) {
 }
 
 func m1NFTAvailable() error {
+	return m1NFTAvailableFor(5 * time.Second)
+}
+
+func m1NFTAvailableFor(budget time.Duration) error {
 	n, err := nftables.New(nftables.WithSockOptions(func(c *nl.Conn) error {
-		return c.SetDeadline(time.Now().Add(5 * time.Second))
+		return c.SetDeadline(time.Now().Add(budget))
 	}))
 	if err != nil {
 		return err
