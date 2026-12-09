@@ -11,9 +11,10 @@ fixture, and which are still design work.
 passed. The normal daemon pinned the offline bundle, placed the exact
 gated child, verified both families, and closed the gate without a
 permit. Independent cleanup passed, and no workflow executed. The
-socketpair check tested pidfd availability only; connected-opener
-handoff and live invalidation while a launch is pending remain to be
-proved before opening shortcut admission.
+separate tagged witness also proved connect-time opener exit across a
+live handoff and a real watch veto of an already placed pending child
+before readback. This is not a combined listener-to-permit result; the
+normal daemon's shortcut listener remains unwired.
 
 **Verified backend checkpoint:** The [v9 offline daemon backend witness](../offline-daemon-launch-v9.md)
 passed in a fresh guest using the normal `byway` binary. Independent

@@ -1,6 +1,7 @@
 # Offline daemon launch admission (v10)
 
-**Status:** the no-listener preflight passed. The
+**Status:** the no-listener preflight and both no-permit prerequisites
+passed. The real shortcut listener is still unwired. The
 [v9 backend witness](offline-daemon-launch-v9.md) verified actual daemon
 policy ownership and cleanup with admission absent. The
 [v8 download fixture](download-guest-fixture.md) verified the desktop
@@ -37,6 +38,38 @@ admission absent. The host frame ended `BYWAY_PREFLIGHT_V10_END rc=0`.
 Temporary serial evidence: `/tmp/opencode/byway-v10-run.6nnzfmsn/serial.log`.
 The run did not exercise a live invalidation during a pending
 verification or verify a connected socket's opener after handoff.
+
+## Test-only prerequisite witnesses
+
+The separate `--witness` artifact compiles in two no-permit test paths.
+The normal daemon build contains neither the witness listener nor the
+test rendezvous. Build it with:
+
+```sh
+sh scripts/dualstack-launch-v10-preflight-iso.sh --witness /absolute/path/to/witness.iso
+```
+
+Use the same fresh, offline, checksum-verified guest procedure as the
+preflight. The private test listener checks that a retained connect-time
+pidfd sees the original opener exit while a same-account holder can
+still use the handed-off connection. It never spawns a child. The
+placement witness parks the start of readback **after** it verifies the
+exact child has placed itself. The guest harness deprecates the fixed
+IPv6 source in the policy namespace; the controller must veto on the
+real watch notification, close the gate, and reap the child before
+readback starts. This does not test an in-flight kernel read or a final
+listener-to-permit turn. Neither witness can release a workflow.
+
+The reviewed witness ISO
+(`1f033b5c9846ccc466a1544bf0451dac9f7b4e65d52644533823a4164bd43897`)
+passed in a fresh offline guest. The retained opener pidfd reported
+exit while the exact same-account holder continued using the connection.
+After the independent placement check, the daemon recorded a
+`topology-change notification`, closed the pending gate before expiry,
+and reaped the stub without starting readback or executing the workflow.
+The guest witness confirmed owned removal and the unchanged foreign
+baseline. The host frame ended `BYWAY_WITNESS_V10_END rc=0`; temporary
+evidence is `/tmp/opencode/byway-v10-run.js27im3d/serial.log`.
 
 ## Trust and permit
 

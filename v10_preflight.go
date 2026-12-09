@@ -59,6 +59,26 @@ func v10PeerFeature() error {
 	return v10CheckPidfd(fd)
 }
 
+// Exact connect-time opener; no numeric liveness fallback.
+func v10ExactPeer(conn int) (fd int, cred *unix.Ucred, err error) {
+	fd, err = unix.GetsockoptInt(conn, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
+	if err != nil {
+		return -1, nil, err
+	}
+	cred, err = unix.GetsockoptUcred(conn, unix.SOL_SOCKET, unix.SO_PEERCRED)
+	if err == nil && (cred == nil || cred.Uid != 1000 || cred.Gid != 1000) {
+		err = fmt.Errorf("untrusted opener account")
+	}
+	if err == nil {
+		err = v10CheckPidfd(fd)
+	}
+	if err != nil {
+		_ = unix.Close(fd)
+		return -1, nil, err
+	}
+	return fd, cred, nil
+}
+
 // Await one result without letting it outrank a veto. The controller runs
 // the veto both before waiting and after dequeuing a worker result. This
 // slice has one attempt, no rearm, and deliberately has no release write.
@@ -128,7 +148,7 @@ func (c v10Child) reap() error {
 	}
 }
 
-func v10ChildReadback(c v10Child, b *protectedBackend, bundle *v10Bundle, group string) error {
+func v10ChildIdentity(c v10Child, bundle *v10Bundle, group string) error {
 	if err := v10CheckPidfd(c.fd); err != nil {
 		return err
 	}
@@ -144,6 +164,13 @@ func v10ChildReadback(c v10Child, b *protectedBackend, bundle *v10Bundle, group 
 		!strings.Contains(string(status), "\nUid:\t0\t0\t0\t0\n") ||
 		!strings.Contains(string(status), "\nGid:\t0\t0\t0\t0\n") {
 		return fmt.Errorf("exact pending placement or identity mismatch")
+	}
+	return v10QuietFD(c.fd)
+}
+
+func v10ChildReadback(c v10Child, b *protectedBackend, bundle *v10Bundle, group string) error {
+	if err := v10ChildIdentity(c, bundle, group); err != nil {
+		return err
 	}
 	if err := b.readback(strconv.Itoa(c.cmd.Process.Pid) + "\n"); err != nil {
 		return err
@@ -185,7 +212,10 @@ func v10Pending(ctx context.Context, b *protectedBackend, bundle *v10Bundle, log
 	var readDone <-chan error
 	defer func() {
 		// Invalidation comes first, independent of in-flight readback.
-		_ = unix.Close(gate)
+		if e := unix.Close(gate); e != nil {
+			err = errors.Join(err, fmt.Errorf("close pending gate: %w", e))
+		}
+		closedAt, _ := v10Clock()
 		log.Info("launch preflight", "state", "gate_closed", "admission", "unwired", "cause", err)
 		if child.cmd == nil {
 			select {
@@ -202,7 +232,8 @@ func v10Pending(ctx context.Context, b *protectedBackend, bundle *v10Bundle, log
 				err = errors.Join(err, errV10Unjoined)
 			}
 		}
-		err = errors.Join(err, child.reap())
+		reap := child.reap()
+		err = errors.Join(err, reap, v10WitnessClosed(err, reap, closedAt, deadline))
 	}()
 	go func() {
 		e := cmd.Start()
@@ -248,6 +279,9 @@ func v10Pending(ctx context.Context, b *protectedBackend, bundle *v10Bundle, log
 	if _, err := v10Await(ctx, deadline, placement, placed); err != nil {
 		return err
 	}
+	if handled, e := v10WitnessPending(ctx, b, bundle, child, gate, group, deadline); handled {
+		return e
+	}
 	log.Info("launch preflight", "state", "verification_pending", "admission", "unwired", "pid", child.cmd.Process.Pid)
 	verified := make(chan error, 1)
 	finished := make(chan error)
@@ -273,6 +307,9 @@ func runV10Preflight(ctx context.Context, log *slog.Logger) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, bundle.close()) }()
+	if err := v10WitnessPeer(); err != nil {
+		return err
+	}
 	if err := v10PeerFeature(); err != nil {
 		return err
 	}

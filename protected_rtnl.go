@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
 	"reflect"
@@ -333,6 +334,8 @@ func protectedWatch() (int, error) {
 	return fd, nil
 }
 
+var errProtectedTopologyNotice = errors.New("topology-change notification")
+
 func protectedWatchQuiet(fd int) error {
 	var buf [16]byte
 	_, _, _, _, err := unix.Recvmsg(fd, buf[:], nil, unix.MSG_PEEK)
@@ -344,5 +347,5 @@ func protectedWatchQuiet(fd int) error {
 	}
 	// Any notification, malformed datagram, or loss closes the scope.
 	// The contents never grant readiness.
-	return fmt.Errorf("topology-change notification")
+	return errProtectedTopologyNotice
 }
