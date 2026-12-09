@@ -16,15 +16,16 @@ case "$phase" in
     runtime) probe=tcp.py; peer_mode=runtime-peer ;;
     launch-v4) probe=launch-v4-peer.py; peer_mode=launch-v4-peer ;;
     launch-v7) probe=launch-v7-peer.py; peer_mode=launch-v7-peer ;;
+    launch-v8) probe=launch-v8-peer.py; peer_mode=launch-v8-peer ;;
     tcp) probe=tcp.py ;;
     *) die phase ;;
 esac
 witnessed=false
-if [[ $phase == observer-loss || $phase == orderly-stop || $phase == ipv6-notify || $phase == runtime || $phase == launch-v4 || $phase == launch-v7 ]]; then witnessed=true; fi
+if [[ $phase == observer-loss || $phase == orderly-stop || $phase == ipv6-notify || $phase == runtime || $phase == launch-v4 || $phase == launch-v[78] ]]; then witnessed=true; fi
 files=(dual.test "$probe" launch.sh identity.py net.sh topology.sh)
 if $witnessed; then files+=(reap.py); fi
 if [[ $phase == launch-v4 ]]; then files+=(tcp.py v4-launch v4-stub direct-probe host-probe); fi
-if [[ $phase == launch-v7 ]]; then files+=(tcp.py v7-launch v7-stub v7-probe byway-v7.desktop); fi
+if [[ $phase == launch-v[78] ]]; then files+=(tcp.py v7-launch v7-stub v7-probe "byway-${phase#launch-}.desktop"); fi
 for f in "${files[@]}"; do
     [[ $(findmnt -rn -T "/mnt/$f" -t iso9660 -o TARGET) == /mnt ]] || die file
 done
@@ -42,7 +43,7 @@ if [[ $phase == launch-v4 ]]; then
     done
     [[ $(< /proc/sys/fs/suid_dumpable) == 0 ]] || die launch_requires_suid_dumpable_zero
 fi
-if [[ $phase == launch-v7 ]]; then
+if [[ $phase == launch-v[78] ]]; then
     [[ $SUDO_UID:$SUDO_GID == 1000:1000 ]] || die v7_fixed_account
     for f in /mnt /mnt/{v7-launch,v7-stub,v7-probe,dual.test,loader}; do
         protected "$f" || die v7_root_owned_readonly_media
@@ -103,6 +104,7 @@ cleanup() {
     fi
     if [[ -n $work ]]; then
         if [[ -f $work/peer.log ]]; then cat -- "$work/peer.log" || rc=1; fi
+        if [[ $phase == launch-v8 ]]; then rm -f -- "$work/"curl-{ordinary,shortcut} || rc=1; fi
         rm -f -- "$work/"{peer.log,done,baseline,ready,witness,contained,verdict,stop,record.tmp,peer.before,peer.after,initial,deprecated,restored,recovery,attempts,stable_time,launch_orderly,launch_orderly_ack,launch_fault_armed} &&
             rmdir -- "$work" || rc=1
     fi
@@ -119,11 +121,11 @@ for group in "$cg" "$cg/direct" "$cg/host" "$cg/control"; do
 done
 setup_dualstack_network
 if $witnessed; then remember_child peer || die peer_identity; fi
-if [[ $phase == ipv6-notify || $phase == runtime || $phase == launch-v4 || $phase == launch-v7 ]]; then
+if [[ $phase == ipv6-notify || $phase == runtime || $phase == launch-v4 || $phase == launch-v[78] ]]; then
     ip -6 route add 2001:db8:99::2/128 via 2001:db8:20::1 dev hostpol src 2001:db8:20::2 table 1918
     ip -6 rule add pref 519 fwmark 0xf00/0xffffffff lookup 1918
 fi
-if [[ $phase == runtime || $phase == launch-v4 || $phase == launch-v7 ]]; then
+if [[ $phase == runtime || $phase == launch-v4 || $phase == launch-v[78] ]]; then
     runtime_wait_topology_ready || die runtime_topology_not_ready
 fi
 # Exec so the pidfd held by the roaming controller refers to the observer,
@@ -144,7 +146,7 @@ run_controller() {
     try_self_move "$cg/control" || die controller_placement
     export BYWAY_DUALSTACK_GROUP="$cg" BYWAY_DUALSTACK_OBSERVER="$observer"
     local budget=19s
-    if [[ $phase == launch-v7 ]]; then budget=65s; fi
+    if [[ $phase == launch-v[78] ]]; then budget=65s; fi
     exec /mnt/dual.test -test.run '^TestDualStackGuest$' -test.v -test.timeout="$budget"
 }
 if $witnessed; then
@@ -208,7 +210,7 @@ if $witnessed; then
     (run_controller) & controller=$!
     remember_child controller || die controller_identity
     export BYWAY_DUALSTACK_LOSS_CONTROLLER="$controller"
-    if [[ $phase == launch-v7 ]]; then
+    if [[ $phase == launch-v[78] ]]; then
         # The controller owns its short admission/launch/drain budgets; give
         # it time for the single operator action before using bounded reap.
         for ((i=0;i<650;++i)); do
@@ -221,9 +223,13 @@ if $witnessed; then
         runtime_peer_snapshot_unchanged "$work/peer.before" "$work/peer.after" || die v7_peer_topology
         : >"$work/done"
         reap_child observer finish && [[ $reaped_status == 0 ]] || die v7_observer
-        grep -qx 'V7 event=peer_done count=12' "$work/peer.log" || die v7_peer_matrix
+        version=${phase#launch-}
+        version=${version^^}
+        count=12
+        if [[ $phase == launch-v8 ]]; then count=2; fi
+        grep -qx "$version event=peer_done count=$count" "$work/peer.log" || die launch_peer_matrix
         reap_child peer abort || die v7_peer_namespace_holder
-        echo 'V7 event=mechanical_pass visual_readback=external'
+        echo "$version event=mechanical_pass visual_readback=external"
         exit 0
     fi
     if [[ $phase == launch-v4 ]]; then

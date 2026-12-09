@@ -17,12 +17,20 @@ class ReapTest(unittest.TestCase):
               patch.object(reap.os, "geteuid", return_value=0),
               patch.object(reap.os, "getppid", return_value=22),
               patch.object(reap, "reapable", return_value=0) as run):
-            self.assertEqual(reap.main(), 0)
-            run.assert_called_once_with(23, 456, 22, True)
-            run.reset_mock()
-            with patch.dict(os.environ, {"BYWAY_DUALSTACK_PHASE": "unknown"}), patch("sys.stderr"):
-                self.assertEqual(reap.main(), 2)
-            run.assert_not_called()
+            for phase in ("launch-v4", "launch-v7", "launch-v8"):
+                with self.subTest(phase=phase), patch.dict(os.environ, {"BYWAY_DUALSTACK_PHASE": phase}):
+                    argv[3] = "abort"
+                    self.assertEqual(reap.main(), 0)
+                    run.assert_called_once_with(23, 456, 22, True)
+                    run.reset_mock()
+                    argv[3] = "finish"
+                    self.assertEqual(reap.main(), 0)
+                    run.assert_called_once_with(23, 456, 22, False)
+                    run.reset_mock()
+            for phase in ("unknown", "launch-v80", "launch-v8-extra"):
+                with self.subTest(phase=phase), patch.dict(os.environ, {"BYWAY_DUALSTACK_PHASE": phase}), patch("sys.stderr"):
+                    self.assertEqual(reap.main(), 2)
+                run.assert_not_called()
 
     def child(self, code, stdin=None):
         proc = subprocess.Popen([sys.executable, "-c", code], stdin=stdin,

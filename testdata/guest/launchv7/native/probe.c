@@ -24,56 +24,65 @@ static int64_t now(void) {
     return t.tv_sec * INT64_C(1000) + t.tv_nsec / 1000000;
 }
 
+#ifndef ID_CHECK
+#define ID_CHECK(stage, ok) check(ok)
+#endif
 static int identity(void) {
     uid_t u, e, s;
     gid_t g, f, h;
-    check(getresuid(&u,&e,&s) == 0 && u == 1000 && u == e && u == s &&
-          u == (uid_t)syscall(SYS_setfsuid, -1) &&
-          getresgid(&g,&f,&h) == 0 && g == 1000 && g == f && g == h &&
-          g == (gid_t)syscall(SYS_setfsgid, -1) &&
-          getgroups(0,NULL) == 0 && prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0) == 1);
+    ID_CHECK(100,getresuid(&u,&e,&s) == 0 && u == 1000 && u == e && u == s);
+    ID_CHECK(101,u == (uid_t)syscall(SYS_setfsuid, -1));
+    ID_CHECK(102,getresgid(&g,&f,&h) == 0 && g == 1000 && g == f && g == h);
+    ID_CHECK(103,g == (gid_t)syscall(SYS_setfsgid, -1));
+    ID_CHECK(104,getgroups(0,NULL) == 0);
+    ID_CHECK(105,prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0) == 1);
     struct __user_cap_header_struct cap = {_LINUX_CAPABILITY_VERSION_3,0};
     struct __user_cap_data_struct val[2] = {{0}};
-    check(syscall(SYS_capget,&cap,val) == 0);
+    ID_CHECK(106,syscall(SYS_capget,&cap,val) == 0);
     for (int i=0;i<2;++i)
-        check(!(val[i].effective|val[i].inheritable|val[i].permitted));
+        ID_CHECK(107,!(val[i].effective|val[i].inheritable|val[i].permitted));
     for (int i=0;i<64;++i) {
         int b=prctl(PR_CAPBSET_READ,i,0,0,0);
         if (b < 0 && errno == EINVAL) break;
-        check(b == 0 && prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,i,0,0) == 0);
+        ID_CHECK(108,b == 0);
+        ID_CHECK(109,prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,i,0,0) == 0);
     }
     struct stat expected, st;
-    check(stat("/dev/null", &expected) == 0);
+    ID_CHECK(110,stat("/dev/null", &expected) == 0);
     for (int i=0;i<3;++i)
-        check(fstat(i, &st) == 0 && S_ISCHR(st.st_mode) && st.st_rdev == expected.st_rdev);
+        ID_CHECK(111,fstat(i, &st) == 0 && S_ISCHR(st.st_mode) && st.st_rdev == expected.st_rdev);
     /* No inherited descriptor survives exec except the fixed null stdio.
        /proc/self/fd is opened only for this check, as the dropped process. */
     int fd=open("/proc/self/fd",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-    check(fd == 3);
+    ID_CHECK(112,fd == 3);
     char listing[512];
     long n=syscall(SYS_getdents64,fd,listing,sizeof listing);
+    ID_CHECK(240,n>=0);
     int entries=0;
     for (long i=0;i<n;) {
         uint16_t len;
-        check(n-i >= 20);
+        ID_CHECK(113,n-i >= 20);
         memcpy(&len,listing+i+16,2);
-        check(len >= 20 && len <= n-i && memchr(listing+i+19,0,len-19));
+        ID_CHECK(113,len >= 20 && len <= n-i && memchr(listing+i+19,0,len-19));
         const char *name=listing+i+19;
-        check(!strcmp(name,".") || !strcmp(name,"..") ||
+        ID_CHECK(114,!strcmp(name,".") || !strcmp(name,"..") ||
               (strlen(name)==1 && name[0]>='0' && name[0]<='3'));
         ++entries;
         i+=len;
     }
-    check(entries==6 && syscall(SYS_getdents64,fd,listing,sizeof listing)==0 && close(fd)==0);
+    ID_CHECK(115,entries==6);
+    ID_CHECK(241,syscall(SYS_getdents64,fd,listing,sizeof listing)==0);
+    ID_CHECK(242,close(fd)==0);
     char membership[256];
     fd=open("/proc/self/cgroup",O_RDONLY|O_CLOEXEC);
-    check(fd==3);
+    ID_CHECK(116,fd==3);
     n=read(fd,membership,sizeof membership-1);
-    check(n>0 && n<(long)sizeof membership-1 && close(fd)==0);
+    ID_CHECK(117,n>0 && n<(long)sizeof membership-1);
+    ID_CHECK(243,close(fd)==0);
     membership[n]=0;
-    check(!strncmp(membership,"0::/byway-dualstack.",20));
+    ID_CHECK(118,!strncmp(membership,"0::/byway-dualstack.",20));
     const char *suffix=strrchr(membership,'/');
-    check(suffix && (!strcmp(suffix,"/direct\n") || !strcmp(suffix,"/control\n")));
+    ID_CHECK(121,suffix && (!strcmp(suffix,"/direct\n") || !strcmp(suffix,"/control\n")));
     return !strcmp(suffix,"/direct\n");
 }
 

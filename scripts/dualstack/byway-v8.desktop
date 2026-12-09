@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Byway V8 Offline Download
+Exec=/mnt/v7-launch
+Terminal=false
+DBusActivatable=false

@@ -17,7 +17,9 @@ import (
 	"github.com/dkartachov/byway/testdata/guest/launchv7"
 )
 
-func dsLaunchV7Run(t *testing.T, cg string, publish6 func(), verify func(bool), uncertain *bool) {
+func dsLaunchV7Run(t *testing.T, cg string, publish6 func(), verify func(bool), uncertain *bool, loaderPID func() int) {
+	version := dsLaunchVersion()
+	event := func(format string, args ...any) { t.Logf(version+" event="+format, args...) }
 	must := func(err error) {
 		t.Helper()
 		if errors.Is(err, launchv7.ErrUncertain) {
@@ -43,6 +45,19 @@ func dsLaunchV7Run(t *testing.T, cg string, publish6 func(), verify func(bool), 
 	}
 	var server *launchv7.Server
 	var pending *launchv7.Release
+	if dsLaunchV8() {
+		// Abort only the owned wrapper; this independent membership read
+		// fails closed if any subprocess survives or cannot be accounted for.
+		defer func() {
+			for _, name := range []string{"direct", "host", "control"} {
+				b, err := os.ReadFile(cg + "/" + name + "/cgroup.procs")
+				if err != nil || !dsV8Members(string(b), name, os.Getpid(), loaderPID()) {
+					*uncertain = true
+					t.Errorf("V8 %s not independently accounted for; discard overlay", name)
+				}
+			}
+		}()
+	}
 	drained := func() {
 		for _, name := range []string{"direct", "host"} {
 			b, err := os.ReadFile(cg + "/" + name + "/cgroup.events")
@@ -78,7 +93,7 @@ func dsLaunchV7Run(t *testing.T, cg string, publish6 func(), verify func(bool), 
 		msg, r, err := server.Turn(ctx, f)
 		pending = r
 		must(err)
-		t.Logf("V7 event=turn %s", msg)
+		event("turn %s", msg)
 		return msg, r
 	}
 	client := func(uid, want string, code int, f launchv7.Fixture) *launchv7.Release {
@@ -156,14 +171,47 @@ assert s.recv(512)==b"refused=record"`)
 	verify(v6)
 	// Ordinary comparison: same image, fixed profile, no admission or
 	// placement; inherit the controller's existing neutral control group.
-	ordinary, stop := context.WithTimeout(ctx, 12*time.Second)
+	ordinaryBudget := 12 * time.Second
+	if dsLaunchV8() {
+		ordinaryBudget = 18 * time.Second
+	}
+	ordinary, stop := context.WithTimeout(ctx, ordinaryBudget)
 	cmd := runAs(ordinary, "1000", launchv7.Probe)
 	cmd.Env = []string{"XDG_RUNTIME_DIR=/run/user/1000", "WAYLAND_DISPLAY=wayland-0"}
-	fmt.Println("V7 event=ordinary_begin session=gnome-wayland")
-	err = cmd.Run()
-	stop()
-	must(err)
-	t.Log("V7 event=ordinary_exit status=0 admission=absent")
+	fmt.Printf("%s event=ordinary_begin session=gnome-wayland\n", version)
+	func() {
+		defer stop()
+		if !dsLaunchV8() {
+			must(cmd.Run())
+			return
+		}
+		must(cmd.Start())
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		waited := false
+		defer func() {
+			if !waited {
+				stop()
+				<-done
+			}
+		}()
+		exited := func() error {
+			select {
+			case err := <-done:
+				waited = true
+				return dsV8OrdinaryExit(err)
+			default:
+				return nil
+			}
+		}
+		must(dsV8Audit(ordinary, cmd.Process.Pid, cg, "ordinary", func() { verify(v6) }, exited))
+		err := <-done
+		waited = true
+		if err != nil {
+			must(dsV8OrdinaryExit(err))
+		}
+	}()
+	event("ordinary_exit status=0 admission=absent")
 	open()
 	r := client("1000", "permit", 3, launchv7.Fixture{FailAfterPermit: true, DropReply: true})
 	if r == nil {
@@ -176,9 +224,10 @@ assert s.recv(512)==b"refused=record"`)
 		must(fmt.Errorf("expected postcommit setup exit 126: %w", err))
 	}
 	drained()
-	t.Log("V7 event=postcommit_stop native_exit=126 lost_reply=unknown direct_empty=true")
+	event("postcommit_stop native_exit=126 lost_reply=unknown direct_empty=true")
 
-	fmt.Println("V7 event=shortcut_ready: as ordinary guest account run gio launch /mnt/byway-v7.desktop once")
+	fmt.Printf("%s event=shortcut_ready: as ordinary guest account run gio launch /mnt/byway-%s.desktop once\n",
+		version, strings.ToLower(version))
 	msg, r := turn(launchv7.Fixture{})
 	must(server.CloseAdmission())
 	if r == nil {
@@ -188,7 +237,10 @@ assert s.recv(512)==b"refused=record"`)
 	err = r.ObserveExec(evidence)
 	stop()
 	must(err)
-	fmt.Printf("V7 event=exec pid=%d image=pinned uid=1000 gid=1000 groups=empty caps=zero nnp=1 placement=direct\n", r.PID())
+	fmt.Printf("%s event=exec pid=%d image=pinned uid=1000 gid=1000 groups=empty caps=zero nnp=1 placement=direct\n", version, r.PID())
+	if dsLaunchV8() {
+		must(dsV8Audit(ctx, r.PID(), cg, "shortcut", func() { verify(v6) }, nil))
+	}
 	// Verification failures unwind through exact-child abort above before
 	// the backend's teardown defer. A fault is not a request to drain.
 	drain, stop := context.WithTimeout(ctx, 22*time.Second)
@@ -207,7 +259,7 @@ assert s.recv(512)==b"refused=record"`)
 	pending = nil
 	must(err)
 	drained()
-	t.Log("V7 event=direct_exit status=0 admission=closed")
+	event("direct_exit status=0 admission=closed")
 	must(server.Close())
 	server = nil
 }
@@ -248,7 +300,7 @@ func dsLaunchV7Diagnostic(cg, namespace, member string) error {
 		if baseline != snapshot {
 			return errors.New("v7 foreign state changed")
 		}
-		fmt.Println("V7 event=independent_cleanup groups=empty policy=absent admission=absent foreign=unchanged")
+		fmt.Printf("%s event=independent_cleanup groups=empty policy=absent admission=absent foreign=unchanged\n", dsLaunchVersion())
 		return nil
 	default:
 		return errors.New("unknown v7 diagnostic")

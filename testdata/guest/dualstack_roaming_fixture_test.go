@@ -226,7 +226,7 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 	notify := phase == "ipv6-notify"
 	runtimeLab := phase == "runtime"
 	launchV4 := phase == "launch-v4"
-	launchV7 := phase == "launch-v7"
+	launchV7 := phase == "launch-v7" || dsLaunchV8()
 	witnessed := loss || orderly || notify || runtimeLab || launchV4 || launchV7
 	var gate dsRoamGate
 	require := func(err error) {
@@ -376,7 +376,7 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 	defer func() {
 		if unsafeToWithdraw {
 			if launchV7 {
-				t.Error("V7 launch state uncertain; leave isolated resources for overlay disposal")
+				t.Errorf("%s launch state uncertain; leave isolated resources for overlay disposal", dsLaunchVersion())
 			} else {
 				t.Error("V4 launch state uncertain; leave isolated resources for overlay disposal")
 			}
@@ -596,7 +596,12 @@ func dsRoamRun(t *testing.T, cg string, ns *os.File, original os.FileInfo, index
 				} else {
 					verify(both, only4)
 				}
-			}, &unsafeToWithdraw)
+			}, &unsafeToWithdraw, func() int {
+				if hook == nil {
+					return 0
+				}
+				return hook.cmd.Process.Pid // exact owned IPv6 link holder, reaped by stop6
+			})
 		return
 	}
 	if launchV4 {

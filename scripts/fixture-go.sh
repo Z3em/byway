@@ -37,6 +37,8 @@ guest = (
     "dualstack_guest_fixture_test.go",
     "dualstack_launch_v4_fixture_test.go",
     "dualstack_launch_v7_fixture_test.go",
+    "dualstack_launch_v8_fixture_test.go",
+    "dualstack_launch_v8_conntrack_test.go",
     "dualstack_notify_fixture_test.go",
     "dualstack_observer_loss_fixture_test.go",
     "dualstack_roaming_fixture_test.go",

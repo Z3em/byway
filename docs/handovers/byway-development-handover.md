@@ -7,13 +7,24 @@ below supersede older discovery proposals. Test history is retained so it
 is clear which conclusions come from the workstation, which come from a
 fixture, and which are still design work.
 
-**Current checkpoint:** The [v7 offline desktop probe](../desktop-launch-guest-fixture.md)
+**Current checkpoint:** The separate [v8 offline download fixture](../download-guest-fixture.md)
+builds reproducibly and passed in a fresh GNOME Wayland guest. QEMU
+captured ordinary and protected `curl` → Zenity completion dialogs.
+The serial validator correlated the same fixed IPv4/TCP download with
+the ordinary socket and `hostpolp` ingress, then with the protected
+socket and `directp` ingress through a verified source translation.
+The protected run separately witnessed permit and dropped pinned exec.
+Independent cleanup removed owned state and preserved foreign state.
+This is not a production listener, generic app, or post-permit
+containment result.
+
+**Previous routed checkpoint:** The [v7 offline desktop probe](../desktop-launch-guest-fixture.md)
 passed with both windows independently observed in QEMU and all twelve
 first TCP/UDP paths validated. The pinned probe executed as the ordinary
 guest user; isolated cleanup preserved foreign state. The separate v7
 pending-controller-death run also passed: no permit, probe exec, or
-fallback, and owned resources removed. Real desktop apps remain
-unverified. Keep the production listener
+fallback, and owned resources removed. Beyond the fixed v8 download,
+generic installed-app support remains unverified. Keep the production listener
 unwired and retain the stricter [v6 proposal](../explicit-policy-launch-v6.md)
 for comparison. The final
 [v5 guest-only launcher artifact](../explicit-launch-guest-fixture.md)
