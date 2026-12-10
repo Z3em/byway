@@ -391,6 +391,10 @@ func (b *protectedBackend) verify() error {
 // No watch consumption here. The serialized owner observes the watch
 // independently while a preflight readback is in progress.
 func (b *protectedBackend) readback(member string) error {
+	return b.readbackPolicy(func() error { return protectedGroupMembers(b.group.direct, member) })
+}
+
+func (b *protectedBackend) readbackPolicy(direct func() error) error {
 	now := time.Now()
 	t, err := protectedObserve(b.config)
 	if err != nil {
@@ -399,7 +403,7 @@ func (b *protectedBackend) readback(member string) error {
 	if !reflect.DeepEqual(t, b.top) {
 		return fmt.Errorf("fixed topology or IPv4 plan changed")
 	}
-	if err := errors.Join(protectedEmptyGroup(b.group.parent), protectedGroupMembers(b.group.direct, member),
+	if err := errors.Join(protectedEmptyGroup(b.group.parent), direct(),
 		b.v4.check(true, true), protectedNFTCheck(b.nft),
 		b.v6.check(true, true), protectedHookCheck(b.group.direct, b.hookID), t.paths(true)); err != nil {
 		return err

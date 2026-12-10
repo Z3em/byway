@@ -76,7 +76,9 @@ static int verified(const char *data, ssize_t len) {
 #define WORKFLOW_MAIN main
 #endif
 int WORKFLOW_MAIN(int argc,char **argv,char **env) {
-#ifdef BYWAY_V10
+#if defined(BYWAY_V11)
+    if (!(argc==1 && !strcmp(argv[0],"/mnt/v11-workflow") &&
+#elif defined(BYWAY_V10)
     if (!(argc==1 && !strcmp(argv[0],"/mnt/v10-workflow") &&
 #else
     if (!(argc==1 && !strcmp(argv[0],"/mnt/v7-probe") &&
@@ -94,8 +96,13 @@ int WORKFLOW_MAIN(int argc,char **argv,char **env) {
     if (!(close(fd)==0 && verified(data,len))) return 125;
     char *const dialog[] = {
         "/usr/bin/zenity", "--info", "--title=Download complete",
+#ifdef BYWAY_V11
+        direct?"--text=Byway V11 direct: verified offline download":
+               "--text=Byway V11 ordinary: verified offline download",
+#else
         direct?"--text=Byway V8 direct: verified offline download":
                "--text=Byway V8 ordinary: verified offline download",
+#endif
         "--no-markup", NULL
     };
     /* Operator acknowledges each independently captured dialog. */

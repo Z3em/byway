@@ -7,14 +7,23 @@ below supersede older discovery proposals. Test history is retained so it
 is clear which conclusions come from the workstation, which come from a
 fixture, and which are still design work.
 
-**Current work:** The [v10 no-listener launch preflight](../offline-daemon-admission-v10.md)
+**Current checkpoint:** The [v11 offline daemon shortcut](../offline-daemon-shortcut-v11.md)
+passed one ordinary and one protected download through the normal Byway
+daemon profile. The host validator and both GNOME Wayland dialogs
+passed. Exact curl-to-peer evidence distinguished `hostpolp` from
+`directp`, including the verified source translation, and independent
+readback confirmed owned-only cleanup. The full v11 live refusal/fault
+matrix and workstation deployment remain unverified and out of this
+checkpoint.
+
+**Verified no-permit checkpoint:** The [v10 no-listener launch preflight](../offline-daemon-admission-v10.md)
 passed. The normal daemon pinned the offline bundle, placed the exact
 gated child, verified both families, and closed the gate without a
 permit. Independent cleanup passed, and no workflow executed. The
 separate tagged witness also proved connect-time opener exit across a
 live handoff and a real watch veto of an already placed pending child
 before readback. This is not a combined listener-to-permit result; the
-normal daemon's shortcut listener remains unwired.
+v10 normal daemon's shortcut listener remains unwired.
 
 **Verified backend checkpoint:** The [v9 offline daemon backend witness](../offline-daemon-launch-v9.md)
 passed in a fresh guest using the normal `byway` binary. Independent
@@ -22,7 +31,7 @@ readback confirmed both families ready and owned-only cleanup after
 orderly stop and an IPv6 topology fault, with admission absent
 throughout. There is no v9 launch, dialog, or packet egress result.
 
-**Last verified routed checkpoint:** The separate [v8 offline download fixture](../download-guest-fixture.md)
+**Previous routed fixture:** The separate [v8 offline download fixture](../download-guest-fixture.md)
 builds reproducibly and passed in a fresh GNOME Wayland guest. QEMU
 captured ordinary and protected `curl` → Zenity completion dialogs.
 The serial validator correlated the same fixed IPv4/TCP download with

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Byway V11 Offline Download
+Exec=/mnt/v11-launch
+Terminal=false
+DBusActivatable=false

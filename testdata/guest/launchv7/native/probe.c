@@ -80,8 +80,16 @@ static int identity(void) {
     ID_CHECK(117,n>0 && n<(long)sizeof membership-1);
     ID_CHECK(243,close(fd)==0);
     membership[n]=0;
-#ifdef BYWAY_V10
+#if defined(BYWAY_V10) || defined(BYWAY_V11)
     const char prefix[]="0::/byway-v9.";
+#ifdef BYWAY_V11
+    // The guest witness launches the same image ordinarily without an
+    // admission or policy placement. It independently verifies membership.
+    if (strncmp(membership,prefix,sizeof prefix-1)) {
+        ID_CHECK(118,!strncmp(membership,"0::/",4) && !strstr(membership,"/byway"));
+        return 0;
+    }
+#endif
     ID_CHECK(118,!strncmp(membership,prefix,sizeof prefix-1));
     const char *nonce=membership+sizeof prefix-1;
     ID_CHECK(121,strspn(nonce,"0123456789abcdef")==32 && !strcmp(nonce+32,"/direct\n"));

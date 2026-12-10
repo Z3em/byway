@@ -85,19 +85,28 @@ func protectedEmptyGroup(f *os.File) error {
 	return protectedGroupMembers(f, "")
 }
 
-func protectedGroupMembers(f *os.File, expected string) error {
+func protectedGroupProcs(f *os.File) (int, error) {
 	if _, err := protectedOwnedGroup(f); err != nil {
-		return err
+		return -1, err
 	}
 	fd, err := unix.Openat(int(f.Fd()), "cgroup.procs", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Uid != 0 || st.Gid != 0 || st.Mode != unix.S_IFREG|0644 {
+		_ = unix.Close(fd)
+		return -1, fmt.Errorf("cgroup.procs authority unavailable: %v", err)
+	}
+	return fd, nil
+}
+
+func protectedGroupMembers(f *os.File, expected string) error {
+	fd, err := protectedGroupProcs(f)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(fd)
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || st.Uid != 0 || st.Gid != 0 || st.Mode != unix.S_IFREG|0644 {
-		return fmt.Errorf("cgroup.procs authority unavailable: %v", err)
-	}
 	var b [64]byte
 	if n, err := unix.Read(fd, b[:]); err != nil || string(b[:n]) != expected {
 		return fmt.Errorf("owned cgroup membership differs from expected: %v", err)

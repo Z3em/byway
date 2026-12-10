@@ -22,12 +22,12 @@ const v10Grant = "[protected]\nuid = 1000\ngid = 1000\npreset = \"direct\"\n"
 var v10StubSHA, v10WorkflowSHA string
 
 type v10Bundle struct {
-	root, grant, daemon, stub, workflow *os.File
+	root, grant, daemon, stub, workflow, client *os.File
 }
 
 func (b v10Bundle) close() error {
 	var err error
-	for _, f := range []*os.File{b.workflow, b.stub, b.daemon, b.grant, b.root} {
+	for _, f := range []*os.File{b.client, b.workflow, b.stub, b.daemon, b.grant, b.root} {
 		if f != nil {
 			err = errors.Join(err, f.Close())
 		}
@@ -91,10 +91,14 @@ func v10Static(f *os.File, pin string) error {
 }
 
 func openV10Bundle() (_ *v10Bundle, err error) {
+	return openFixedBundle("launch-preflight.toml", v10Grant, "v10-stub", v10StubSHA, "v10-workflow", v10WorkflowSHA, "", "")
+}
+
+func openFixedBundle(grant, content, stub, stubPin, workflow, workflowPin, client, clientPin string) (_ *v10Bundle, err error) {
 	u, e, s := unix.Getresuid()
 	g, f, h := unix.Getresgid()
-	if runtime.GOARCH != "amd64" || u|e|s|g|f|h != 0 || v10StubSHA == "" || v10WorkflowSHA == "" {
-		return nil, fmt.Errorf("preflight requires the pinned root offline amd64 build")
+	if runtime.GOARCH != "amd64" || u|e|s|g|f|h != 0 || stubPin == "" || workflowPin == "" || client != "" && clientPin == "" {
+		return nil, fmt.Errorf("fixed launch requires the pinned root offline amd64 build")
 	}
 	outer, e1 := os.Readlink("/proc/self/fd/3")
 	current, e2 := os.Readlink("/proc/self/ns/net")
@@ -114,11 +118,11 @@ func openV10Bundle() (_ *v10Bundle, err error) {
 	if err := v10Object(fd, unix.S_IFDIR|0555); err != nil {
 		return nil, err
 	}
-	if b.grant, err = b.open("launch-preflight.toml", unix.S_IFREG|0444); err != nil {
+	if b.grant, err = b.open(grant, unix.S_IFREG|0444); err != nil {
 		return nil, err
 	}
-	if data, err := io.ReadAll(io.LimitReader(b.grant, int64(len(v10Grant)+1))); err != nil || string(data) != v10Grant {
-		return nil, fmt.Errorf("unexpected pinned preflight grant")
+	if data, err := io.ReadAll(io.LimitReader(b.grant, int64(len(content)+1))); err != nil || string(data) != content {
+		return nil, fmt.Errorf("unexpected pinned launch grant")
 	}
 	if b.daemon, err = b.open("byway", unix.S_IFREG|0555); err != nil {
 		return nil, err
@@ -128,14 +132,23 @@ func openV10Bundle() (_ *v10Bundle, err error) {
 	if err != nil || e2 != nil || !os.SameFile(exe, file) {
 		return nil, fmt.Errorf("running daemon is not the opened bundle image")
 	}
-	if b.stub, err = b.open("v10-stub", unix.S_IFREG|0555); err != nil {
+	if b.stub, err = b.open(stub, unix.S_IFREG|0555); err != nil {
 		return nil, err
 	}
-	if b.workflow, err = b.open("v10-workflow", unix.S_IFREG|0555); err != nil {
+	if b.workflow, err = b.open(workflow, unix.S_IFREG|0555); err != nil {
 		return nil, err
 	}
-	if err := errors.Join(v10Static(b.stub, v10StubSHA), v10Static(b.workflow, v10WorkflowSHA)); err != nil {
+	if err := errors.Join(v10Static(b.stub, stubPin), v10Static(b.workflow, workflowPin)); err != nil {
 		return nil, err
+	}
+	if client != "" {
+		b.client, err = b.open(client, unix.S_IFREG|0555)
+		if err != nil {
+			return nil, err
+		}
+		if err := v10Static(b.client, clientPin); err != nil {
+			return nil, err
+		}
 	}
 	return b, nil
 }
