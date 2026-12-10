@@ -7,7 +7,14 @@ below supersede older discovery proposals. Test history is retained so it
 is clear which conclusions come from the workstation, which come from a
 fixture, and which are still design work.
 
-**Current checkpoint:** The [v11 offline daemon shortcut](../offline-daemon-shortcut-v11.md)
+**Current work:** The [personal CLI host launch](../personal-cli-mvp.md)
+passed the reusable smoke script in a disposable guest. The normal
+daemon verified initial placement for a configured no-sudo launch,
+an implicit sudo approval that left the app unprivileged, and an
+explicit root launch. Protected `direct` and live reassignment are
+not yet implemented in the personal CLI.
+
+**Last verified routed checkpoint:** The [v11 offline daemon shortcut](../offline-daemon-shortcut-v11.md)
 passed one ordinary and one protected download through the normal Byway
 daemon profile. The host validator and both GNOME Wayland dialogs
 passed. Exact curl-to-peer evidence distinguished `hostpolp` from

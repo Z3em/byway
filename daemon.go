@@ -60,6 +60,13 @@ func (d *Daemon) runLocked(ctx context.Context, cfg *Config, acquire func() (fun
 		if d.configPath == v10GrantPath {
 			return runV10Preflight(ctx, d.logger)
 		}
+		if cfg.Protected.Account != "" {
+			p, err := loadPersonalConfig(d.configPath)
+			if err != nil {
+				return err
+			}
+			return runPersonal(ctx, p, d.logger)
+		}
 		return runProtected(ctx, d.configPath, d.logger)
 	}
 	d.config = cfg

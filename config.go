@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -19,12 +21,19 @@ type Config struct {
 	Protected *ProtectedConfig `toml:"protected"`
 }
 
-// ProtectedConfig selects the fixed offline direct preset at startup only.
-// Its presence is opt-in; absent grants do not change legacy/M1 selection.
+// ProtectedConfig selects either the fixed offline direct preset or the
+// personal host launch profile, exclusively and at startup only.
 type ProtectedConfig struct {
-	UID    uint32 `toml:"uid"`
-	GID    uint32 `toml:"gid"`
-	Preset string `toml:"preset"`
+	UID     uint32                 `toml:"uid"`
+	GID     uint32                 `toml:"gid"`
+	Preset  string                 `toml:"preset"`
+	Account string                 `toml:"account"`
+	Apps    map[string]PersonalApp `toml:"apps"`
+}
+
+type PersonalApp struct {
+	Argv   []string `toml:"argv"`
+	Policy string   `toml:"policy"`
 }
 
 // Duration wraps time.Duration for TOML unmarshaling.
@@ -39,8 +48,17 @@ func (d *Duration) UnmarshalText(text []byte) error {
 }
 
 func LoadConfig(path string) (*Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return decodeConfig(f)
+}
+
+func decodeConfig(r io.Reader) (*Config, error) {
 	var cfg Config
-	md, err := toml.DecodeFile(path, &cfg)
+	md, err := toml.NewDecoder(r).Decode(&cfg)
 	if err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
@@ -54,6 +72,17 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		if keys := md.Undecoded(); len(keys) != 0 {
 			return nil, fmt.Errorf("unknown protected configuration keys: %v", keys)
+		}
+		if md.IsDefined("protected", "account") || md.IsDefined("protected", "apps") {
+			for _, key := range []string{"uid", "gid", "preset"} {
+				if md.IsDefined("protected", key) {
+					return nil, fmt.Errorf("personal protected mode cannot include offline %s", key)
+				}
+			}
+			if err := cfg.Protected.validatePersonal(); err != nil {
+				return nil, err
+			}
+			return &cfg, nil
 		}
 		if p := cfg.Protected; p.UID != 1000 || p.GID != 1000 || p.Preset != "direct" {
 			return nil, fmt.Errorf("protected mode requires uid=1000, gid=1000 and preset=\"direct\"")
