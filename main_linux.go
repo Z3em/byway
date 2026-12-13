@@ -179,6 +179,13 @@ func reportHost(fd int) error {
 func main() {
 	// no_new_privs is per-thread; keep the same thread through exec or fork.
 	runtime.LockOSThread()
+	if len(os.Args) > 1 && os.Args[1] == "--plan" {
+		code, err := runPlan(os.Args[2:], os.Stdout)
+		if err != nil {
+			_, _ = unix.Write(2, []byte(fmt.Sprintf("byway: %v\n", err)))
+		}
+		os.Exit(code)
+	}
 	if err := run(os.Args[1:]); err != nil {
 		// Avoid os.File's special SIGPIPE handling on stderr.
 		_, _ = unix.Write(2, []byte(fmt.Sprintf("byway: %v\n", err)))

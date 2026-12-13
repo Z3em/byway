@@ -1,6 +1,6 @@
 # Byway implementation plan — v1
 
-**M1 implemented and guest-tested; M2–M6 remain planned.** [Architecture v3](ARCHITECTURE.md)
+**M1 and M2 implemented and guest-tested; M3–M6 remain planned.** [Architecture v3](ARCHITECTURE.md)
 defines behavior. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
 not tests of the successor.
@@ -55,6 +55,23 @@ the launch interface separate from administrator operations.
   child's identity, no unintended launches and no network policy changes.
 
 ## M2 — Policy decisions before kernel writes
+
+**Result:** `byway --plan POLICY` reads a separate trusted
+`/etc/byway/policies.toml` as administrator and reports JSON. See the
+[planner contract](../../README.md#read-only-policy-planning-m2) and
+[example](../../example-policies.toml). A proposal describes observed
+vacancy, not ownership or allocation. Two samples do not prove continuous
+freshness. Live socket writers and hooks outside the supported nftables
+model remain unknown, so even the simple guest needs explicit assumptions.
+Do not use a proposal as an admission token.
+
+The [guest suite](../../tests/guest/README.md) passed 32 checks on Ubuntu
+26.04 LTS (`7.0.0-14-generic`) with both standard and CGO-disabled builds.
+Eight planner checks extend M1, comparing live interface and family
+decisions, opt-in invalidation, route intent, collisions, readers, writers
+and denials against synthetic state. Network inventories matched around
+each invocation. No direct packets were steered. Offline Go tests, race
+tests, vet, build and module verification passed. Rollback baseline: `a90bc4c`.
 
 Build a read-only inventory and a testable decision function. Given live
 device identity, addresses, routes, reservations and relevant foreign

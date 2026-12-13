@@ -1,0 +1,20 @@
+version = 1
+
+# Illustrative guest resource declaration, not a reservation or ownership record.
+[policies.guest]
+interface = "a"
+mark = 0xb701
+table = 707
+priorities = [17070, 17071, 17072]
+overrides = []
+
+# Optional exact off-link overrides, e.g. overrides = ["203.0.113.0/24"].
+# Optional split-default declaration (one per family); exact complementary
+# /1s must exist with identical forwarding context, not on the uplink:
+# [[policies.guest.split]]
+# table = 254
+# device = "vpn0"
+# prefixes = ["0.0.0.0/1", "128.0.0.0/1"]
+
+# Optional [policies.guest.accept] maps each individual unknown ID to its
+# fingerprint from a previous matching plan. Review the reason before opting in.

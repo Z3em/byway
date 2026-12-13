@@ -21,6 +21,7 @@ snapshot() {
 
 snapshot >"$work/before"
 timeout 60 python3 -I -B host.py "$PWD/byway"
+timeout 60 unshare --net python3 -I -B inventory.py
 snapshot >"$work/after"
 cmp -s "$work/before" "$work/after"
 echo "PASS unchanged rules, routes, nftables and Byway pin/cgroup names"

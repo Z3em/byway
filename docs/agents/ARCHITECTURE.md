@@ -1,6 +1,6 @@
 # Byway architecture — v3
 
-**Preferred design for `dev`; only the M1 `host` launcher is implemented.**
+**Implemented on `dev`: M1 `host` launch and M2 read-only planning.**
 In M1 the caller's unprivileged CLI handles launch directly. The broker
 and policy owner below describe future `direct` functionality.
 This revision resolves three product questions from [v2](archive/ARCHITECTURE-v2.md):
@@ -54,8 +54,9 @@ route unless the administrator explicitly includes it in that policy.
 
 Distinguish a default implemented by multiple routes (such as two IPv4
 `/1` routes) from intentional destination policy. Prefix length alone
-cannot establish intent. Recognition criteria and the configuration syntax
-for explicit overrides remain design work.
+cannot establish intent. The [M2 planner](../../README.md#read-only-policy-planning-m2)
+requires an explicit matching pair in one forwarding context and uses
+exact per-policy CIDRs for specific overrides. It does not install routes.
 
 ## Classification and freshness
 
