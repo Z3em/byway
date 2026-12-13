@@ -121,9 +121,12 @@ the old policy is active again.
 
 ## Candidate implementation — requires evidence
 
-The mark-based candidate below is not a backend decision. The separate
-[device binding investigation](DEVICE-BIND.md) evaluates whether a socket
-interface constraint can meet the same contract without Byway routing rules.
+The [device binding investigation](DEVICE-BIND.md) ruled out the tested
+binding strategies as complete backends. Blanket binding broke loopback;
+destination-aware binding missed the first unconnected UDP datagram and
+affected later local sends. Test the mark-based candidate below next,
+including the first `sendto` and alternating remote and local destinations
+on one socket. It is not yet a backend decision.
 
 ```text
 configured direct child → policy cgroup → socket-create hook
