@@ -3,7 +3,8 @@
 This branch starts from `master` at `265a45f` (also the recorded
 pre-fork `upstream/master`). It is a clean starting point, not the
 successor implementation. The inherited README and code describe
-pre-fork behavior; this handoff describes what to build next.
+pre-fork behavior. See [Architecture v1](ARCHITECTURE.md) for the current
+design. The contract and proposals below are the original handoff snapshot.
 
 ## Historical record
 
