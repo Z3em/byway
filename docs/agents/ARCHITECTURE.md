@@ -1,187 +1,156 @@
-# Byway architecture — v1
+# Byway architecture — v2
 
-**Status: design draft for `dev`, not implemented.** This is the current
-design reference. The [handoff](HANDOFF.md) records the historical evidence
-and starting assumptions. The inherited code and README describe a different
-implementation.
+**Preferred design draft for `dev`; implementation is not approved.**
+The [accepted handoff contract](HANDOFF.md#accepted-product-contract)
+governs this design. [Architecture v1](archive/ARCHITECTURE-v1.md) is
+archived. This revision authorizes no code, service or activation changes.
 
-Byway overrides the system's default network interface selection for specific
-Linux desktop apps without changing the default for other apps. A full-tunnel
-VPN is the primary test case, not a prerequisite.
+## Contract and ownership
 
-## Responsibilities and authority
+Byway changes default interface selection for explicitly launched apps,
+not the system default or the VPN/firewall's authority. The launch broker
+authenticates the permitted non-root caller of `byway APP [ARG ...]`
+without a sudo prompt, resolves a trusted
+administrator-configured program, verifies exact child placement before
+exec and reports effective policy before release. It runs the child
+unprivileged with literal arguments, foreground streams and exit status;
+detach is explicit. `host` stays ambient and out of the direct cgroup.
+Refuse failed or unauthorized launches, never retry as `host`. No scanner
+or adoption; existing browser instances, independent resolvers and
+inherited or passed sockets retain their own policy.
 
-The design separates **permission to launch an app** from **permission to
-change its network policy**. These are logical roles, not a commitment to a
-particular number of daemons.
+An independent resident policy owner controls the cgroup classifier,
+mark allocation and routing lifecycle. Only the administrator configures
+or switches policy; launch rights confer no such authority. The broker
+neither publishes nor tears down policy. With unchanged valid policy,
+surviving apps can open fresh sockets during and after broker restart;
+streams and status are not reattached.
 
-| Role | Owns | Must not do |
-|---|---|---|
-| User CLI | App name, literal arguments, foreground interaction or explicit detach | Choose an arbitrary privileged executable, network interface or routing rule |
-| Launch broker | Caller authentication, configured app lookup, child placement and release | Change policy on a user's request or tear it down on exit |
-| Administrator-controlled policy owner | Interface selection, readiness checks, policy changes, verification and cleanup of owned state | Adopt objects by name or modify foreign network policy |
-| Kernel | Classify new eligible sockets and apply routing policy independently of the launcher | Depend on a per-connection response from the launcher |
-| System network services | Association, DHCP, IPv6 router advertisements, addresses, gateways and DNS | Require duplicate network configuration in Byway |
+The direct profile names only the physical interface. System services
+retain association, addresses, DHCP, RA and DNS. Follow changes of network
+on that interface automatically, without reconfiguration. Resolve and verify live
+device identity, not just its name or index. Use valid routes and normal
+source selection, including temporary addresses and IPv6 link-local
+gateways; a link-local source alone does not establish Internet readiness.
+Preserve local, connected and scoped link-local treatment. No spare
+address, exclusive uplink, Byway NAT or `notrack`. Admission is strict,
+delivery best effort: traffic may fail or use ambient policy when direct
+routing stops working. A successful launch or switch is not wire evidence.
 
-The administrator maps an authorized user and app name to a trusted program
-and a policy. `host` means the existing system policy, including any VPN.
-`direct` references a profile whose only network setting is the physical
-interface name. Changing that selection affects **all running apps using
-that policy**, not just the next launch.
+## Classification and freshness
 
-## Launch contract
+Pin the cgroup v2 socket-create BPF link and active map independently of
+the broker. Mark eligible fresh sockets before first route and source
+selection; preserve existing nonzero marks and do not claim those sockets
+take Byway's path. Use separate IPv4 and IPv6 routing selectors with
+full-width matches; mapped traffic follows IPv4. Destination handling
+belongs to routing, not the socket-create hook. `main suppress_prefixlength
+0` suppresses only `/0`, not all non-LAN routes; more-specific VPN routes
+in `main` can still win.
 
-1. The user runs `byway APP [ARG ...]` without sudo. The broker authenticates
-   the caller and resolves the configured entry. Arguments are data, not a
-   shell command or a replacement for the configured program.
-2. For `direct`, verify the active policy and determine the effective address
-   families. `host` needs no direct policy and must not enter the direct group.
-3. Keep the new child from executing the app until placement is verified.
-   Report the effective policy before release, separately from application
-   output. Execute as the authorized non-root user.
-4. Preserve foreground stdin, stdout, stderr and exit status. Detach only
-   when explicitly requested. A failed launch is an error, never a request
-   to retry under `host`.
+The owner maintains only Byway's own routing tables and rules. It rescans
+on startup, relevant kernel events and periodically, without requiring
+integration with a particular network manager. Reconcile link, address, route and
+RA changes, rejecting expired defaults and withdrawing obsolete direct
+paths. Revalidate before direct child admission and publication; serialize
+reconciliation and admission with cutover (including child release).
+Serialization governs Byway operations, not concurrent foreign kernel
+changes. Never treat a stale snapshot as verified.
 
-The unit of enrollment is the explicitly launched child and descendants
-that remain in its group. Byway does not scan for processes or adopt an
-existing instance. A browser handing work to another instance, a separate
-resolver, and sockets inherited or received from elsewhere retain their
-own networking behavior. This is not an application sandbox.
-
-## Effective direct policy
-
-Evaluate IPv4 and IPv6 independently for the selected interface. A usable
-family needs a valid route and usable source selection, not merely an
-interface in the up state. An IPv6 link-local gateway is valid; a link-local
-source alone does not establish Internet reachability. Allow temporary IPv6
-addresses. IPv4-mapped traffic must follow IPv4 policy even on an IPv6 socket.
-
-| Verified state | New direct launch or replacement |
+| Admission or replacement condition | Decision |
 |---|---|
-| Both families usable | Report both direct |
-| One usable, other positively unavailable | Report one direct and the other ambient only if ambient treatment is unchanged |
-| Neither usable | Refuse |
-| Unknown, conflicting, or unable to establish ambient compatibility | Refuse |
+| Both families verified ready and compatible | Report both direct |
+| One ready, other positively unavailable | Report one direct and the other ambient only if its marked ambient treatment is verified unchanged |
+| Neither ready; stale or changed state not yet reverified; ownership lost; relevant conflict or unknown | Refuse |
+| Applicable foreign denial demonstrably preserved | Keep the denial authoritative; that denial alone is not incompatibility |
 
-The override targets eligible off-link traffic. Local, connected LAN and
-scoped link-local destinations keep their ordinary treatment. Refuse ambiguous
-overlaps. Leave existing firewall verdicts authoritative, including denials.
-Do not flush rules or connection state, require an exclusive uplink or spare
-address, or add Byway NAT or `notrack`.
+Compatibility requires bounded **positive** checks for affected routing
+decisions, masked mark readers and writers (socket and packet), and
+foreign firewall verdicts and their dependencies. Check active, local,
+missing-family and retired-mark paths, including partial retirement:
+a missed direct lookup or an unchanged rule is not proof of unchanged
+treatment. A writer may also trigger a second lookup. Neither mere foreign
+state presence nor an administrator's assurances decide compatibility.
+Do not defeat applicable denials, modify foreign policy, or flush rules or
+conntrack. Reservation and authority are administrative prerequisites,
+separate from observable compatibility.
 
-**Admission is strict; routing is best effort.** A verified policy is not
-proof that a packet reached the wire. If the path later disappears, traffic
-may fail or follow ambient policy. This is not leak prevention.
+**Recommendations pending user decision:** no override of relevant
+unknowns and no implicit authority over destination-specific VPN policy.
+Stale-route prevention during policy-owner outage is unresolved: a pinned
+classifier keeps working but cannot keep copied routes current. Startup
+recovery and periodic scans alone do not meet outage freshness. Do not
+relax the accepted no-stale-gateway contract to approve this design.
 
-## Lifecycle
+## Publication, retirement and recovery
 
-### Same interface, different network
+An administrator can switch Ethernet ↔ Wi-Fi for all apps using the
+policy without rebooting, restarting Byway or relaunching the apps.
+The boundary is socket creation, not the first send or the next request.
 
-The interface name expresses the administrator's intent, not a particular
-SSID or gateway. Follow current valid routes and source addresses without
-reconfiguration. Re-evaluate family availability as addresses and routes
-change or expire. Never keep using a copied default after its original
-route expires. Existing connections may break when their source disappears.
+Reserve fresh full-width marks before exposure, including return trips to
+the same interface. Record issuance before staging; never reuse an issued
+mark within a boot. An empty cgroup does not prove socket or packet
+retirement. Routing slots, unlike marks, may be reused only after verified
+retirement. Exhaustion refuses a switch and preserves verified active policy.
 
-### Launcher stop and restart
-
-Stopping the launcher ends its ability to admit apps, not the policy.
-Surviving managed apps must be able to open fresh direct sockets during
-the outage and after restart on the same valid policy. Restart does not
-reattach foreground streams or recover exit status. If the active state
-cannot be verified, refuse new direct admissions rather than rebuilding
-over unknown objects.
-
-### Administrator changes the interface
-
-Keep the launcher and apps running. The boundary is **socket creation**,
-not the next packet, HTTP request or browser tab.
-
-1. **Prepare** the complete replacement while the current policy remains
-   selected. Verify its effective families and compatibility.
-2. **Publish** one selection for new sockets. A concurrent socket may see
-   the old or the new selection, never a partially installed combination.
-3. **Retire** the old direct selectors without adding reject rules. Old
-   sockets need not survive. Residual traffic may take the ambient route,
-   even over the new physical link, but must not match the new Byway
-   selector solely because it retains the old mark.
-4. **Verify and report** the actual active selection and cleanup result.
-
-| Observation | Report |
+| Phase | Required action |
 |---|---|
-| Preparation failed; old selection verified | Switch failed; old interface remains active |
-| Replacement verified; retirement complete | Success, new interface and effective families |
-| Replacement verified; retirement incomplete | New policy active for fresh sockets; cleanup incomplete |
-| Active selection cannot be verified | State uncertain; do not claim success or rollback |
+| Prepare | Record intent and stage the replacement's routing inventory for both families, including verified ambient treatment for any absent family. Keep the old selection in place. |
+| Publish | Revalidate and use one writer to replace the initialized mark entry in a single-entry **regular BPF hash** with `BPF_EXIST`. This is atomic entry replacement, not compare-and-swap or a routing transaction. New eligible sockets see old or new, not an intermediate policy. |
+| Retire | Withdraw old direct rules before removing their local exceptions; verify retirement before freeing the slots. Add no reject rules. Old sockets may fail or use ambient routing, but their mark must not grant the new Byway path. No migration promise. |
+| Verify | Check the selected mark and its effective routing, then report active policy and cleanup separately. |
 
-Publication is the single cutover point. It does not make all kernel
-operations atomic. In particular, a cleanup failure is not evidence that
-the old policy is active again.
+Keep a protected, interruption-safe record scoped to boot and network
+namespace, including cgroup, link, program and map identities and
+relationships, issued marks, and active/staged/retiring routing inventories.
+Restrict mutation to the authorized owner; verify protection, identities
+and inventories against the kernel on restart and before relying on them.
+The kernel active value identifies the publication point only when
+corroborated by that record; it is not proof of ownership. Never adopt
+objects by name, reconstruct authority from kernel state alone, or touch
+historical residue.
 
-## Candidate implementation — requires evidence
-
-The [device binding investigation](DEVICE-BIND.md) ruled out the tested
-binding strategies as complete backends. Blanket binding broke loopback;
-destination-aware binding missed the first unconnected UDP datagram and
-affected later local sends. Test the mark-based candidate below next,
-including the first `sendto` and alternating remote and local destinations
-on one socket. It is not yet a backend decision.
-
-```text
-configured direct child → policy cgroup → socket-create hook
-                                                ↑       │
-admin policy owner → active generation ─────────┘       ↓
-                                                marked socket
-                                                        ↓
-                                            IPv4 or IPv6 lookup
-```
-
-Test a cgroup v2 socket-create eBPF hook that outlives the broker. Classify
-early enough for the initial route **and source address** selection. Late
-packet marking alone previously changed egress without fixing the source.
-Preserve existing nonzero marks. Socket creation may precede knowledge of
-the destination, so the hook alone cannot decide local exceptions or
-distinguish every mapped connection.
-
-The candidate gives each policy generation a fresh administrator-reserved
-mark, prepares both families' routing decisions, then publishes one active
-generation to the classifier. Do not reuse issued marks within a boot in
-this experiment. An empty cgroup does not prove that old sockets or delayed
-packets are gone.
-
-**A missed Byway lookup does not prove ambient behavior.** Foreign routing
-rules, mark writers or firewall rules may treat a marked packet differently.
-Compare against ordinary traffic for missing families, local destinations
-and retired marks. If compatibility cannot be established, reject the
-candidate for that environment rather than weakening the foreign policy.
-
-### Decisions still open
-
-| Question | Evidence or decision needed |
+| Failure or interruption | Recovery and report |
 |---|---|
-| Can the kernel track the selected uplink without a resident owner? | Demonstrate renewal, roaming and route expiry with the launcher down; otherwise evaluate a small independent route monitor. |
-| How is one generation published? | Specify the kernel primitive, concurrent launch verification and recovery across interruption before or after publication. |
-| How are privileged resources protected? | Define broker authentication, privilege separation, cgroup and hook ownership, and the administrator-only update path. |
-| How are marks and routing resources reserved and recovered? | Define reservation, exhaustion, boot identity, ownership evidence and safe cleanup after partial changes. A matching name is insufficient. |
+| Before publication, old verified | Leave old policy active, report failed switch; remove only verified inactive staging, reporting any residue. |
+| After publication, record still shows old | If prepared intent and verified kernel state corroborate the new policy, reconcile the record and finish verified retirement. |
+| New policy verified, retirement incomplete | Report new policy for fresh sockets and incomplete cleanup; resume verified cleanup, no automatic rollback. |
+| Record, ownership or active policy uncertain | Refuse new direct admission and switches; do not adopt, guess, destructively clean up or claim rollback. |
 
-## Acceptance before desktop trials
+## Evidence and implementation gates
 
-Use focused unit tests for authorization, literal arguments, child release,
-foreground behavior, readiness decisions and failure reporting. Use **one
-reusable isolated wire test of the normal binary** for the networking claims:
+[Device binding](DEVICE-BIND.md) broke local behavior or missed first
+unconnected UDP and affected later sends; a binding/routing hybrid would
+add lifecycle complexity without evidence of a benefit. [Policy routing
+research](POLICY-ROUTING.md) supports early marking for first UDP, shows
+the stale-copy failure, and demonstrates RA refresh/expiry, masked-reader
+conflicts and interrupted publication/retirement in a guest. Prefer
+periodic rescans over relying on events alone to detect drift; the guest
+did not establish an event-only failure bound. Copied expiry alone misses
+renewal; reconciliation evidence is convergence, not outage safety. Prefer
+bounded compatibility checks over a general firewall interpreter, blanket
+desktop refusal or administrator assurances alone. Guest results are not
+normal-binary, production ownership/recovery or desktop compatibility proof.
 
-- Provide two uplinks and a distinct ambient tunnel. Observe actual source,
-  egress and replies for native IPv4, native IPv6 and mapped IPv4 over TCP
-  and UDP. Route queries alone are insufficient.
-- Compare ordinary and `host` traffic, local destinations, one-family
-  operation and foreign drops against the baseline. Keep the VPN up.
-- Keep one app alive. Open fresh sockets before, during and after a launcher
-  restart. Change the same interface's network and expire an IPv6 route;
-  check that stale gateways disappear and valid service resumes.
-- With the launcher running, switch A → B → A. Exercise concurrent socket
-  creation, retained old marks, failed preparation, incomplete retirement
-  and uncertain ownership. Compare reported state with observed behavior.
+Use focused launch and lifecycle unit tests and one reusable isolated
+wire test of the **normal binary** before desktop trials:
 
-These are planned checks, not results. The experiment, migration and desktop
-activation are separate approvals. Do not adopt or flush historical state.
+- With two uplinks and an ambient tunnel, observe peer ingress, source
+  and replies for native IPv4/IPv6 and mapped TCP/UDP, including first
+  `sendto` and alternating remote/local sends on one socket. Compare
+  `host`, ordinary VPN, LAN/loopback/scoped traffic and foreign verdicts
+  with baseline, including mark-dependent denials and masked conflicts
+  hidden by active selectors.
+- Keep the same app running across broker stop/restart and live A → B → A.
+  Include concurrent fresh sockets, a live one-family replacement and
+  retired marks on retained sockets. Verify observations and reports for
+  preparation failure, interruption after publication, incomplete cleanup,
+  exhaustion and ownership loss.
+- Exercise same-interface network change, recreated devices, route and
+  address changes, RA refresh/expiry and owner outage. Check stale or
+  changed state is not admitted as verified and that expired gateways
+  are not retained. Verify protected recovery rather than adoption.
+
+These are gates, not results. Implementation, migration and desktop
+activation require separate approval.
