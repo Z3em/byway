@@ -6,6 +6,7 @@ administrator acceptance of compatibility uncertainty, destination overrides
 and supervised recovery. Where these decisions differ from the
 [original handoff](HANDOFF.md#accepted-product-contract), this revision
 takes precedence. No implementation or desktop activation is implied.
+See the [implementation plan](IMPLEMENTATION.md) for milestones and checks.
 
 ## Contract and ownership
 

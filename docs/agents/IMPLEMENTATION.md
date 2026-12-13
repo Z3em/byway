@@ -1,0 +1,134 @@
+# Byway implementation plan — v1
+
+**Proposed sequence, not implementation approval.** [Architecture v3](ARCHITECTURE.md)
+defines behavior. No milestone below is complete. The [handoff](HANDOFF.md)
+and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
+not tests of the successor.
+
+## Starting point
+
+Keep the Go module and build one normal `byway` binary. The inherited
+entry point runs a different product. Do not retain its process scanner,
+post-exec enrollment, object adoption or shutdown teardown as successor
+paths. Review `config.go`, `route.go` and `routemon.go` for individually
+reusable code. Replace obsolete paths deliberately, updating the README
+and example alongside them. Never interpret old configuration as launch
+authorization.
+
+Separate configuration, launch and policy responsibilities. Keep one
+maintained guest test outside production code. Reuse the topology and
+assertions from `dev-policy-routing` at `264e2b4`, not its substitute
+classifier, test supervisor or collection of experiment modes. No
+test-only daemon entry points or generated logs in Git.
+
+## M1 — Explicit `host` launch
+
+Deliver the first usable command without changing networking. Before
+writing privileged code, review caller authentication, trusted program
+and configuration resolution, credential handling, descriptor inheritance
+and child release. Define error and foreground-disconnect behavior. Keep
+the launch interface separate from administrator operations.
+
+- Validate a minimal administrator-owned app configuration. Resolve an
+  app name, not a caller-supplied executable. Reject unknown users, apps,
+  unsafe configuration and unsupported formats.
+- Implement `byway APP [ARG ...]`, literal arguments, foreground stdin,
+  stdout, stderr and exit status, and explicit detach. Keep Byway status
+  separate from application output. Refuse `direct` until it is available.
+- **Exit:** a permitted non-root guest user launches without sudo. Check
+  exact arguments including empty strings and shell characters, piped
+  I/O, nonzero exit, detach, denied requests and failed exec. Verify the
+  child's identity, no unintended launches and no network policy changes.
+
+## M2 — Policy decisions before kernel writes
+
+Build a read-only inventory and a testable decision function. Given live
+device identity, addresses, routes, reservations and relevant foreign
+policy, report effective families, proposed actions and specific reasons
+for refusal or administrator-assumed compatibility.
+
+- Separate readiness, ownership, authority and compatibility. Only a
+  covered compatibility unknown can be accepted by administrator opt-in.
+  Define how its scope is recorded, invalidated on change and reported.
+- Define recognition of split defaults and explicit off-link destination
+  overrides per policy. Preserve intentional specific routes by default.
+  Test identical prefixes under different policies. Never infer intent
+  from priority or prefix length alone.
+- **Exit:** table-driven tests cover absent and uncertain families,
+  ambiguous gateways, local exceptions, mark masks, writers, preserved
+  denials and known conflicts even with opt-in. Compare decisions with
+  live guest inventory. No policy mutation or direct admission yet.
+
+## M3 — One fixed direct uplink, end to end
+
+Review the privilege boundary, resource reservations and protected record
+format before the first write. Implement one owner, one policy and one
+verified generation. Record allocation before exposure. Prepare owned
+dual-stack routing state, pin the socket-create link and initialized hash
+map, verify their relationships and serialize admission with publication.
+Place the exact child before exec. Refuse partial state; never retry as
+`host`. Include verified cleanup from the first trial.
+
+**Exit:** the normal binary steers non-root TCP, connected UDP and first
+`sendto` traffic on IPv4, IPv6 and mapped IPv4. Check peer ingress, source
+and replies, mixed destinations on one socket, LAN, loopback, scoped traffic,
+ordinary and `host` VPN controls, denials and each single-family case.
+Restart the broker with the app running. Verify fresh sockets during downtime
+and after restart. Inject partial setup failures and compare inventories.
+
+## M4 — Live routes and supervised recovery
+
+Reconcile on startup, kernel notifications and periodic rescans. Follow
+gateway and source changes without pinning addresses. Handle device
+replacement, route loss, RA extension, shortening, expiry and restoration.
+Supervise the owner independently of the broker. After restart verify the
+boot-scoped record, kernel identities and inventory before reopening
+admissions; the test harness must not supply missing authority.
+
+**Blocking question:** how is a stale gateway prevented while the owner
+is absent? A supervisor shortens downtime; neither static copies nor copied
+deadlines solved this in the guest. Investigate before committing to a
+route lifetime mechanism. If the requirement cannot be met, return for a
+decision rather than declaring restart sufficient.
+
+**Exit:** change networks on the same interface while the broker is down;
+separately kill the owner and change the network during the outage. Test
+fresh and retained sockets, including the interval before recovery. Verify
+stale routes are not used, correct service resumes, and lost or corrupted
+records do not trigger adoption.
+
+## M5 — Live switches and interrupted operations
+
+Stage a second selection with a fresh mark, verify both family decisions,
+publish once, and retire old direct lookups before local exceptions. Test
+concurrent admissions and socket creation. Reuse routing slots only after
+verified retirement, never issued marks within a boot.
+
+**Exit:** same running app and broker across A → B → A and a one-family
+replacement. Check retained sockets including delayed first use, resource
+exhaustion, failure before publication, interruption after publication,
+incomplete cleanup and uncertain ownership. Compare status with actual
+kernel state and traffic. Verify ordinary traffic and unaffected policies.
+
+## M6 — Release candidate, not desktop activation
+
+Run the complete normal-binary guest test from a clean overlay, including
+the coexistence counterexamples, supervisor loss, repeated startup and
+verified shutdown. Review installation, supervision, upgrades, removal,
+operator diagnostics and recovery instructions. Document supported and
+unsupported configurations. A desktop Wi-Fi/Ethernet trial with the VPN
+running requires separate approval; do not adopt historical state.
+
+## Verification and rollback
+
+Keep a reviewable commit boundary per milestone and record actual checks
+and omissions. Run `go test ./...`, `go vet ./...` and `go build ./...`
+on code changes, with race tests for concurrent code. Exercise privileged
+behavior only in a fresh disposable guest. Record aggregate results, not
+private addresses, configuration or raw diagnostics.
+
+Reverting code is not kernel cleanup. Before publication leave a verified
+old policy active; after publication verify the selected generation and
+report cleanup separately. Remove only demonstrably owned objects. If
+ownership is uncertain, stop mutation and discard the guest overlay.
+Never use broad cleanup or reinstall over residue to make a check pass.
