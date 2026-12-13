@@ -1,9 +1,11 @@
-# Byway architecture — v2
+# Byway architecture — v3
 
 **Preferred design draft for `dev`; implementation is not approved.**
-The [accepted handoff contract](HANDOFF.md#accepted-product-contract)
-governs this design. [Architecture v1](archive/ARCHITECTURE-v1.md) is
-archived. This revision authorizes no code, service or activation changes.
+This revision resolves three product questions from [v2](archive/ARCHITECTURE-v2.md):
+administrator acceptance of compatibility uncertainty, destination overrides
+and supervised recovery. Where these decisions differ from the
+[original handoff](HANDOFF.md#accepted-product-contract), this revision
+takes precedence. No implementation or desktop activation is implied.
 
 ## Contract and ownership
 
@@ -26,7 +28,8 @@ neither publishes nor tears down policy. With unchanged valid policy,
 surviving apps can open fresh sockets during and after broker restart;
 streams and status are not reattached.
 
-The direct profile names only the physical interface. System services
+The only required network setting in a direct profile is the physical
+interface. System services
 retain association, addresses, DHCP, RA and DNS. Follow changes of network
 on that interface automatically, without reconfiguration. Resolve and verify live
 device identity, not just its name or index. Use valid routes and normal
@@ -36,6 +39,20 @@ Preserve local, connected and scoped link-local treatment. No spare
 address, exclusive uplink, Byway NAT or `notrack`. Admission is strict,
 delivery best effort: traffic may fail or use ambient policy when direct
 routing stops working. A successful launch or switch is not wire evidence.
+
+### Routing scope
+
+By default, override only default routing. Preserve destination-specific
+routes, including intentional VPN routes. An administrator may explicitly
+select additional off-link destinations to override **per policy**. This
+does not change another policy, edit foreign routes or authorize changing
+firewall verdicts. For example, a corporate prefix stays on its existing
+route unless the administrator explicitly includes it in that policy.
+
+Distinguish a default implemented by multiple routes (such as two IPv4
+`/1` routes) from intentional destination policy. Prefix length alone
+cannot establish intent. Recognition criteria and the configuration syntax
+for explicit overrides remain design work.
 
 ## Classification and freshness
 
@@ -60,8 +77,9 @@ changes. Never treat a stale snapshot as verified.
 | Admission or replacement condition | Decision |
 |---|---|
 | Both families verified ready and compatible | Report both direct |
-| One ready, other positively unavailable | Report one direct and the other ambient only if its marked ambient treatment is verified unchanged |
-| Neither ready; stale or changed state not yet reverified; ownership lost; relevant conflict or unknown | Refuse |
+| One ready, other positively unavailable | Report the available family direct and the other ambient; apply the compatibility checks below to both |
+| Neither ready; readiness uncertain; stale state; ownership lost; known conflict | Refuse |
+| Relevant compatibility unknown, no known conflict | Refuse by default. Only an explicit administrator opt-in covering that uncertainty permits proceeding; report the assumption |
 | Applicable foreign denial demonstrably preserved | Keep the denial authoritative; that denial alone is not incompatibility |
 
 Compatibility requires bounded **positive** checks for affected routing
@@ -75,12 +93,25 @@ Do not defeat applicable denials, modify foreign policy, or flush rules or
 conntrack. Reservation and authority are administrative prerequisites,
 separate from observable compatibility.
 
-**Recommendations pending user decision:** no override of relevant
-unknowns and no implicit authority over destination-specific VPN policy.
-Stale-route prevention during policy-owner outage is unresolved: a pinned
-classifier keeps working but cannot keep copied routes current. Startup
-recovery and periodic scans alone do not meet outage freshness. Do not
-relax the accepted no-stale-gateway contract to approve this design.
+**Opt-in accepts risk, not proof.** Identify the unresolved interaction
+and affected policy before release or publication. Distinguish
+administrator-assumed compatibility from verified compatibility in status
+and diagnostics. An ordinary caller cannot opt in. Acceptance does not
+authorize a known conflict, override a destination route, excuse missing
+ownership evidence or turn unknown family readiness into availability.
+
+### Policy-manager failure
+
+Use service supervision to restart the policy owner automatically.
+Keep the pinned classifier and published selection intact across restart.
+Before resuming direct admissions or changes, verify ownership, reconcile
+against live network state and verify the resulting policy. Report
+unresolved state rather than treating a restarted process as recovery.
+
+Supervision reduces downtime but cannot keep copied routes current while
+the owner is absent. Preventing stale routing during that gap remains an
+implementation requirement to resolve. No expiry timer, automatic policy
+withdrawal or maximum outage duration has been selected.
 
 ## Publication, retirement and recovery
 
@@ -141,14 +172,17 @@ wire test of the **normal binary** before desktop trials:
   `sendto` and alternating remote/local sends on one socket. Compare
   `host`, ordinary VPN, LAN/loopback/scoped traffic and foreign verdicts
   with baseline, including mark-dependent denials and masked conflicts
-  hidden by active selectors.
+  hidden by active selectors. Test default refusal, explicit administrator
+  opt-in and known conflicts even with opt-in. Compare default routing,
+  split defaults and destination overrides across policies.
 - Keep the same app running across broker stop/restart and live A → B → A.
   Include concurrent fresh sockets, a live one-family replacement and
   retired marks on retained sockets. Verify observations and reports for
   preparation failure, interruption after publication, incomplete cleanup,
   exhaustion and ownership loss.
 - Exercise same-interface network change, recreated devices, route and
-  address changes, RA refresh/expiry and owner outage. Check stale or
+  address changes, RA refresh/expiry and supervised restart after owner
+  failure, including a network change during the outage. Check stale or
   changed state is not admitted as verified and that expired gateways
   are not retained. Verify protected recovery rather than adoption.
 
