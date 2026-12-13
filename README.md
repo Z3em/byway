@@ -1,84 +1,70 @@
-# 🛤️ byway
+# Byway
 
-Transparent per-app VPN bypass on Linux.
+Byway M1 is an unprivileged Linux launcher for administrator-configured
+applications. The only supported policy is `host`: the application uses the
+caller's ambient networking, including any VPN, routing or firewall already in
+effect. Byway changes no networking settings. `direct` and legacy configurations
+are rejected, not translated or silently downgraded.
 
-## 🤔 Problem
+## Build and configure
 
-Your VPN hijacks all routes. Some apps need to go around it.
+Build the ordinary executable with `go build .` (Go 1.23 or later).
+Linux must support `no_new_privs` and `close_range` with `CLOSE_RANGE_CLOEXEC`
+(Linux 5.11 or later; a backport can also suffice). Byway has no installer,
+daemon or privileged mode. Run it as the intended non-root user, without sudo
+or any set-ID or file capabilities on Byway itself.
 
-## 💡 Solution
-
-`byway` is a Go daemon that uses **cgroup v2 + nftables + policy routing** to transparently route traffic from specific apps through a different network interface. No wrappers, no namespaces — apps launch normally.
-
-```
-App in config ──► cgroup ──► fwmark ──► policy route ──► direct interface ──► 🌐
-Everything else ──► default route ──► VPN tunnel ──► 🌐
-```
-
-## ⚙️ How it works
-
-1. 📦 **cgroup v2** — groups configured app processes
-2. 🏷️ **nftables** — marks packets from that cgroup with a fwmark
-3. 🔀 **policy routing** — routes marked packets through your chosen interface
-4. 👀 **proc connector** — watches for new processes matching your config
-5. 🔄 **reconciler** — periodically verifies and restores rules if anything flushes them
-
-## 📝 Config
-
-```bash
-cp example.toml byway.toml
-# edit byway.toml with your interface and apps
-```
+An administrator supplies `/etc/byway/config.toml`:
 
 ```toml
-interface = "wwan0"
-reconcile = "5s"
+version = 1
 
-apps = [
-    "/usr/bin/firefox",
-    "/usr/bin/curl",
-]
+[apps.grep]
+path = "/usr/bin/grep"
+policy = "host"
+uids = [1000]
 ```
 
-## 📋 Prerequisites
+Replace the example UID with the intended user's numeric non-root UID.
+The config must be readable, regular, and at most 64 KiB. It and the executable
+must use canonical absolute paths without symlinks. Every path component must
+be root-owned and not group- or other-writable. Use the actual path (for
+example `/usr/bin/grep`, not `/bin/grep` on a merged-`/usr` system). Targets
+must be readable native ELF executables, not scripts, set-ID files or files
+with capabilities. Ordinary dynamically linked executables are supported.
+Keep configuration and trusted system paths stable during launch; the check
+assumes administrator-controlled filesystems and mount layout.
 
-- 🐧 Linux with **cgroup v2** (unified hierarchy) — default on Ubuntu 22.04+
-- 🔥 **nftables** kernel support — default on all modern kernels (5.x+)
-- 🔌 A second network interface for bypass traffic (or shared mode with the VPN interface)
-- 🔨 [Go 1.23+](https://go.dev/dl/) to build
+## Run
 
-No userspace tools needed at runtime — byway talks directly to the kernel via netlink.
-
-## 🚀 Usage
-
-```bash
-go build -o byway .
-sudo ./byway -config byway.toml
+```text
+byway [--detach] [--status-fd N] APP [ARG ...]
 ```
 
-Runs as root (required for cgroup, nftables, netlink, ip rule).
+Options are recognized only before `APP`. The launcher passes remaining
+arguments literally, without a shell. Before attempting exec, it writes one
+`host` policy line to the controlling terminal (`/dev/tty`), or to an explicit
+inherited writable descriptor `N` (at least 3). Headless callers must provide
+that descriptor and a receiver able to accept the report. An unavailable or
+failed status channel prevents launch. For example, in a shell with `status.log`
+as the chosen status destination:
 
-## 🔌 Interface modes
+```sh
+printf 'hello world\n' | byway --status-fd 3 grep hello 3>status.log
+```
 
-| Mode | Example | Reliability |
-|---|---|---|
-| 🟢 **Dedicated** | `wwan0`, `eth1`, `usb0` | High — separate physical path |
-| 🟡 **Shared** | `wlan0` (same as VPN) | Best-effort — reconciler mitigates rule flushes |
+Foreground Byway replaces itself with the executable, preserving the current
+directory, environment, standard streams and application exit/signal behavior.
+`--detach` starts the app in a new session with all three streams connected
+to `/dev/null`; Byway returns after successful exec, not when the app exits.
+Only launch failures produce launcher diagnostics on stderr and exit 125.
+A policy line indicates the selected policy, not successful exec.
 
-## 🔄 Lifecycle
-
-- **Start** → detect gateway, create cgroup, nftables rule, ip rule + route table
-- **Run** → three concurrent loops: config watcher 👁️, process monitor 🔍, reconciler 🔄
-- **Hot-reload** → edit `byway.toml` while running — app list, interface, and reconcile interval update live
-- **Stop** → `Ctrl+C` cleans up everything — system returns to default routing
-- **Crash recovery** → kernel state persists; on restart, existing rules are adopted without disruption
-
-## 📦 Dependencies
-
-Go 1.23+ and:
-
-- [`BurntSushi/toml`](https://github.com/BurntSushi/toml) — config parsing
-- [`fsnotify/fsnotify`](https://github.com/fsnotify/fsnotify) — config hot-reload
-- [`google/nftables`](https://github.com/google/nftables) — nftables management
-- [`vishvananda/netlink`](https://github.com/vishvananda/netlink) — route/rule management
-- [`golang.org/x/sys`](https://pkg.go.dev/golang.org/x/sys) — netlink proc connector
+The caller's real, effective and saved IDs must match (all non-root), with no
+effective, permitted, inheritable or ambient capabilities. Supplementary
+groups stay intact. The app and its descendants inherit `no_new_privs`, which
+blocks exec-based privilege gains and may affect tools that expect them.
+Descriptors above 2, including the status descriptor, do not pass through exec.
+This is not a sandbox, an access-control boundary against the user, or a
+privilege-granting broker. Byway does not restrict what an app can do with the
+caller's existing permissions or prevent users launching programs themselves.

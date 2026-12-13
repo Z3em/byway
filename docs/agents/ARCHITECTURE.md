@@ -1,6 +1,8 @@
 # Byway architecture — v3
 
-**Preferred design draft for `dev`; implementation is not approved.**
+**Preferred design for `dev`; only the M1 `host` launcher is implemented.**
+In M1 the caller's unprivileged CLI handles launch directly. The broker
+and policy owner below describe future `direct` functionality.
 This revision resolves three product questions from [v2](archive/ARCHITECTURE-v2.md):
 administrator acceptance of compatibility uncertainty, destination overrides
 and supervised recovery. Where these decisions differ from the

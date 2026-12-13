@@ -1,13 +1,7 @@
-# Network interface to route bypassed traffic through.
-interface = "wwan0"
+version = 1
 
-# How often the reconciler checks that rules/routes are intact.
-# Lower = more resilient against VPN flushing, higher = less overhead.
-# Set "0" to disable.
-reconcile = "5s"
-
-# Apps to bypass VPN (absolute paths to binaries).
-apps = [
-    "/usr/bin/firefox",
-    "/usr/bin/curl",
-]
+[apps.grep]
+path = "/usr/bin/grep"
+policy = "host"
+# Replace with the numeric UID of the permitted non-root user.
+uids = [1000]

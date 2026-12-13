@@ -1,7 +1,7 @@
 # Byway implementation plan — v1
 
-**Proposed sequence, not implementation approval.** [Architecture v3](ARCHITECTURE.md)
-defines behavior. No milestone below is complete. The [handoff](HANDOFF.md)
+**M1 implemented and guest-tested; M2–M6 remain planned.** [Architecture v3](ARCHITECTURE.md)
+defines behavior. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
 not tests of the successor.
 
@@ -22,6 +22,20 @@ classifier, test supervisor or collection of experiment modes. No
 test-only daemon entry points or generated logs in Git.
 
 ## M1 — Explicit `host` launch
+
+**Result:** The unprivileged CLI checks kernel credentials and the fixed
+administrator configuration, then replaces itself or starts a detached
+session. No privileged broker or service is needed for ambient execution.
+This allowlist constrains Byway, not the user's independent ability to
+execute programs. Future privileged placement must independently verify
+the caller, configuration and exact child; do not trust CLI assertions.
+
+Offline Go tests, race tests, vet and build passed. The [normal-binary
+guest checks](../../tests/guest/README.md) passed on Ubuntu 26.04 LTS,
+kernel `7.0.0-14-generic`, including the shipped example, foreground and
+detached exec errors, status ordering and no observed change to the
+compared network inventories. No workstation installation or `direct`
+trial was performed. The pre-replacement Git baseline is `00841c6`.
 
 Deliver the first usable command without changing networking. Before
 writing privileged code, review caller authentication, trusted program
