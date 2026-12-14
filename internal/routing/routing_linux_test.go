@@ -1,12 +1,16 @@
-package main
+package routing
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/dkartachov/byway/internal/config"
 )
 
 func testRows(s string) []row {
@@ -16,9 +20,9 @@ func testRows(s string) []row {
 	}
 	return rr
 }
-func specimen() (directPolicy, inventory) {
-	p := directPolicy{Interface: "a", Mark: 0xb701, Table: 707, Priorities: [3]uint32{17070, 17071, 17072}}
-	e := inventory{Boot: "boot", Namespace: "namespace", Stable: true, NFT: []row{},
+func specimen() (config.DirectPolicy, Inventory) {
+	p := config.DirectPolicy{Interface: "a", Mark: 0xb701, Table: 707, Priorities: [3]uint32{17070, 17071, 17072}}
+	e := Inventory{Boot: "boot", Namespace: "namespace", Stable: true, NFT: []row{},
 		Links: testRows(`[{"ifname":"a","ifindex":3,"address":"02:00:00:00:00:01","link_type":"ether","flags":["UP","LOWER_UP"],"operstate":"UP","link_index":4}]`),
 		Addresses: testRows(`[{"ifname":"a","ifindex":3,"addr_info":[
 			{"family":"inet","local":"192.0.2.2","scope":"global","valid_life_time":4294967295},
@@ -38,9 +42,9 @@ func specimen() (directPolicy, inventory) {
 	return p, e
 }
 
-func acceptUnknowns(p directPolicy, e inventory) directPolicy {
+func acceptUnknowns(p config.DirectPolicy, e Inventory) config.DirectPolicy {
 	p.Accept = make(map[string]string)
-	for _, issue := range plan("guest", p, e).Issues {
+	for _, issue := range Plan("guest", p, e).Issues {
 		if issue.Fingerprint != "" {
 			p.Accept[issue.ID] = issue.Fingerprint
 		}
@@ -51,23 +55,23 @@ func acceptUnknowns(p directPolicy, e inventory) directPolicy {
 func TestReadinessAndResources(t *testing.T) {
 	cases := []struct {
 		name                        string
-		change                      func(*inventory)
+		change                      func(*Inventory)
 		v4, v6, decision, resources string
 	}{
-		{"dual", func(*inventory) {}, "ready", "ready", "propose", "vacant"},
-		{"single", func(e *inventory) { e.Families[1].Routes = []row{} }, "ready", "absent", "propose", "vacant"},
-		{"absent", func(e *inventory) { e.Links = []row{} }, "absent", "absent", "refuse", "vacant"},
-		{"missing inventory", func(e *inventory) { e.Families[1].Routes = nil }, "ready", "unknown", "refuse", "unknown"},
-		{"ambiguous gateway", func(e *inventory) {
+		{"dual", func(*Inventory) {}, "ready", "ready", "propose", "vacant"},
+		{"single", func(e *Inventory) { e.Families[1].Routes = []row{} }, "ready", "absent", "propose", "vacant"},
+		{"absent", func(e *Inventory) { e.Links = []row{} }, "absent", "absent", "refuse", "vacant"},
+		{"missing inventory", func(e *Inventory) { e.Families[1].Routes = nil }, "ready", "unknown", "refuse", "unknown"},
+		{"ambiguous gateway", func(e *Inventory) {
 			e.Families[0].Routes = append(e.Families[0].Routes, testRows(`[{"dst":"default","gateway":"192.0.2.3","dev":"a","metric":10}]`)...)
 		}, "unknown", "ready", "refuse", "vacant"},
-		{"expired", func(e *inventory) { e.Families[1].Routes[0]["expires"] = json.Number("0") }, "ready", "unknown", "refuse", "vacant"},
-		{"tentative", func(e *inventory) { object(e.Addresses[0]["addr_info"].([]any)[1])["tentative"] = true }, "ready", "unknown", "refuse", "vacant"},
-		{"stale", func(e *inventory) { e.Stable = false }, "unknown", "unknown", "refuse", "unknown"},
-		{"used table", func(e *inventory) {
+		{"expired", func(e *Inventory) { e.Families[1].Routes[0]["expires"] = json.Number("0") }, "ready", "unknown", "refuse", "vacant"},
+		{"tentative", func(e *Inventory) { object(e.Addresses[0]["addr_info"].([]any)[1])["tentative"] = true }, "ready", "unknown", "refuse", "vacant"},
+		{"stale", func(e *Inventory) { e.Stable = false }, "unknown", "unknown", "refuse", "unknown"},
+		{"used table", func(e *Inventory) {
 			e.Families[0].Routes = append(e.Families[0].Routes, testRows(`[{"dst":"default","gateway":"192.0.2.1","dev":"a","table":707}]`)...)
 		}, "ready", "ready", "refuse", "collision"},
-		{"used priority", func(e *inventory) {
+		{"used priority", func(e *Inventory) {
 			e.Families[1].Rules = append(e.Families[1].Rules, testRows(`[{"src":"all","priority":17071,"table":"main"}]`)...)
 		}, "ready", "ready", "refuse", "collision"},
 	}
@@ -75,7 +79,7 @@ func TestReadinessAndResources(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			p, e := specimen()
 			c.change(&e)
-			r := plan("guest", acceptUnknowns(p, e), e)
+			r := Plan("guest", acceptUnknowns(p, e), e)
 			if r.Families[0].Readiness != c.v4 || r.Families[1].Readiness != c.v6 || r.Decision != c.decision ||
 				r.Resources.State != c.resources || r.Authority != "planner-only" || r.Ownership != "unproven" {
 				t.Fatalf("%+v", r)
@@ -94,30 +98,30 @@ func TestCompatibility(t *testing.T) {
 	const nftChain = `[{"chain":{"family":"inet","table":"filter","name":"output","type":"filter","hook":"output","prio":0,"policy":"accept"}},{"rule":{"family":"inet","table":"filter","chain":"output","expr":EXPR}}]`
 	cases := []struct {
 		name, id, kind string
-		change         func(*inventory)
+		change         func(*Inventory)
 	}{
-		{"socket unknown", "socket-writers", "unknown", func(*inventory) {}},
-		{"socket known", "socket-writer-overlap", "conflict", func(e *inventory) { e.SocketWriters = []socketWriter{{0x1234, true}} }},
-		{"masked later inactive family", "ipv6.mark-reader", "conflict", func(e *inventory) {
+		{"socket unknown", "socket-writers", "unknown", func(*Inventory) {}},
+		{"socket known", "socket-writer-overlap", "conflict", func(e *Inventory) { e.SocketWriters = []socketWriter{{0x1234, true}} }},
+		{"masked later inactive family", "ipv6.mark-reader", "conflict", func(e *Inventory) {
 			e.Families[1].Routes = []row{}
 			e.Families[1].Rules = append(e.Families[1].Rules, testRows(`[{"priority":32800,"src":"all","fwmark":"0xb700","fwmask":"0xff00","table":100}]`)...)
 		}},
-		{"inverted zero", "ipv4.mark-reader", "conflict", func(e *inventory) {
+		{"inverted zero", "ipv4.mark-reader", "conflict", func(e *Inventory) {
 			e.Families[0].Rules = append(e.Families[0].Rules, testRows(`[{"priority":45000,"not":true,"src":"all","fwmark":"0x0/0xff00","table":100}]`)...)
 		}},
-		{"other masked mark", "ipv4.foreign-routing", "unknown", func(e *inventory) {
+		{"other masked mark", "ipv4.foreign-routing", "unknown", func(e *Inventory) {
 			e.Families[0].Rules = append(e.Families[0].Rules, testRows(`[{"priority":200,"not":true,"src":"all","fwmark":"0xd000","fwmask":"0xff00","table":100}]`)...)
 		}},
-		{"simple denied", "nft-preserved-denial", "preserved", func(e *inventory) {
+		{"simple denied", "nft-preserved-denial", "preserved", func(e *Inventory) {
 			e.NFT = testRows(strings.Replace(nftChain, "EXPR", `[{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":443}},{"counter":{"packets":1,"bytes":52}},{"drop":null}]`, 1))
 		}},
-		{"packet writer", "packet-writer-overlap", "conflict", func(e *inventory) {
+		{"packet writer", "packet-writer-overlap", "conflict", func(e *Inventory) {
 			e.NFT = testRows(strings.Replace(nftChain, "EXPR", `[{"mangle":{"key":{"meta":{"key":"mark"}},"value":4660}}]`, 1))
 		}},
-		{"computed writer", "packet-writer", "unknown", func(e *inventory) {
+		{"computed writer", "packet-writer", "unknown", func(e *Inventory) {
 			e.NFT = testRows(strings.Replace(nftChain, "EXPR", `[{"mangle":{"key":{"meta":{"key":"mark"}},"value":{"ct":{"key":"mark"}}}}]`, 1))
 		}},
-		{"masked mark denial", "packet-mark-denial", "conflict", func(e *inventory) {
+		{"masked mark denial", "packet-mark-denial", "conflict", func(e *Inventory) {
 			e.NFT = testRows(strings.Replace(nftChain, "EXPR", `[{"match":{"op":"==","left":{"&":[{"meta":{"key":"mark"}},65280]},"right":0}},{"counter":null},{"drop":null}]`, 1))
 		}},
 	}
@@ -125,10 +129,10 @@ func TestCompatibility(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			p, e := specimen()
 			c.change(&e)
-			if r := plan("guest", p, e); r.Decision != "refuse" {
+			if r := Plan("guest", p, e); r.Decision != "refuse" {
 				t.Fatal(r)
 			}
-			r := plan("guest", acceptUnknowns(p, e), e)
+			r := Plan("guest", acceptUnknowns(p, e), e)
 			found := false
 			for _, issue := range r.Issues {
 				if issue.ID == c.id && issue.Kind == c.kind {
@@ -147,7 +151,7 @@ func TestRoutes(t *testing.T) {
 	e.Families[0].Routes = append(e.Families[0].Routes, testRows(`[
 		{"dst":"0.0.0.0/1","dev":"vpn","gateway":"198.51.100.1","metric":42},
 		{"dst":"128.0.0.0/1","dev":"vpn","gateway":"198.51.100.1","metric":42}]`)...)
-	action := func(r planReport, prefix string) string {
+	action := func(r Report, prefix string) string {
 		for _, a := range r.Families[0].Actions {
 			if a.Prefix == prefix {
 				return a.Kind
@@ -155,13 +159,13 @@ func TestRoutes(t *testing.T) {
 		}
 		return ""
 	}
-	r := plan("preserve", p, e)
+	r := Plan("preserve", p, e)
 	if action(r, "203.0.113.0/24") != "preserve-specific" || action(r, "0.0.0.0/1") != "preserve-specific" {
 		t.Fatal(r)
 	}
 	p.Overrides = []string{"127.0.0.1/32", "169.254.0.0/16", "192.0.2.0/24", "203.0.113.0/24"}
-	p.Split = []splitDefault{{254, "vpn", [2]string{"0.0.0.0/1", "128.0.0.0/1"}}}
-	r = plan("override", p, e)
+	p.Split = []config.SplitDefault{{Table: 254, Device: "vpn", Prefixes: [2]string{"0.0.0.0/1", "128.0.0.0/1"}}}
+	r = Plan("override", p, e)
 	for prefix, want := range map[string]string{
 		"203.0.113.0/24": "override-specific", "0.0.0.0/1": "override-split", "128.0.0.0/1": "override-split",
 		"192.0.2.0/24": "preserve-connected", "169.254.0.0/16": "preserve-scoped", "127.0.0.1/32": "preserve-local",
@@ -171,7 +175,7 @@ func TestRoutes(t *testing.T) {
 		}
 	}
 	e.Families[0].Routes[5]["metric"] = json.Number("43")
-	r = plan("guest", acceptUnknowns(p, e), e)
+	r = Plan("guest", acceptUnknowns(p, e), e)
 	if r.Decision != "refuse" || action(r, "0.0.0.0/1") != "preserve-specific" {
 		t.Fatal(r)
 	}
@@ -180,27 +184,27 @@ func TestRoutes(t *testing.T) {
 func TestFingerprint(t *testing.T) {
 	for _, c := range []struct {
 		name   string
-		change func(*directPolicy, *inventory)
+		change func(*config.DirectPolicy, *Inventory)
 	}{
-		{"policy", func(p *directPolicy, e *inventory) { p.Mark++ }},
-		{"namespace", func(p *directPolicy, e *inventory) { e.Namespace += "new" }},
-		{"boot", func(p *directPolicy, e *inventory) { e.Boot += "new" }},
-		{"device", func(p *directPolicy, e *inventory) { e.Links[0]["link_index"] = json.Number("9") }},
-		{"route", func(p *directPolicy, e *inventory) { e.Families[0].Routes[2]["gateway"] = "198.51.100.2" }},
-		{"rules", func(p *directPolicy, e *inventory) { e.Families[1].Rules[1]["protocol"] = "kernel" }},
+		{"policy", func(p *config.DirectPolicy, e *Inventory) { p.Mark++ }},
+		{"namespace", func(p *config.DirectPolicy, e *Inventory) { e.Namespace += "new" }},
+		{"boot", func(p *config.DirectPolicy, e *Inventory) { e.Boot += "new" }},
+		{"device", func(p *config.DirectPolicy, e *Inventory) { e.Links[0]["link_index"] = json.Number("9") }},
+		{"route", func(p *config.DirectPolicy, e *Inventory) { e.Families[0].Routes[2]["gateway"] = "198.51.100.2" }},
+		{"rules", func(p *config.DirectPolicy, e *Inventory) { e.Families[1].Rules[1]["protocol"] = "kernel" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p, e := specimen()
 			p = acceptUnknowns(p, e)
-			r := plan("guest", p, e)
-			if r.Decision != "propose" || r.Compatibility != "assumed" || safeJSON(r) != safeJSON(plan("guest", p, e)) {
+			r := Plan("guest", p, e)
+			if r.Decision != "propose" || r.Compatibility != "assumed" || safeJSON(r) != safeJSON(Plan("guest", p, e)) {
 				t.Fatal(r)
 			}
-			if plan("other", p, e).Decision != "refuse" {
+			if Plan("other", p, e).Decision != "refuse" {
 				t.Fatal("name not bound")
 			}
 			c.change(&p, &e)
-			if plan("guest", p, e).Decision != "refuse" {
+			if Plan("guest", p, e).Decision != "refuse" {
 				t.Fatal("stale acceptance")
 			}
 		})
@@ -215,41 +219,8 @@ func TestFingerprint(t *testing.T) {
 	normalizeLifetime(e.Families[1].Routes[0], "expires")
 	e.NFT = testRows(`[{"counter":{"family":"inet","table":"test","name":"x","packets":4,"bytes":200}}]`)
 	normalizeNFT(e.NFT)
-	if plan("guest", p, e).Decision != "propose" {
+	if Plan("guest", p, e).Decision != "propose" {
 		t.Fatal("counter or ticking lifetime invalidated acceptance")
-	}
-}
-
-func TestPolicyFile(t *testing.T) {
-	b, err := os.ReadFile("example-policies.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := string(b)
-	if _, err := parsePolicies(base + `
-[[policies.guest.split]]
-table = 254
-device = "vpn"
-prefixes = ["128.0.0.0/1","0.0.0.0/1"]
-[policies.guest.accept]
-socket-writers = "` + strings.Repeat("a", 64) + `"`); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []string{
-		strings.Replace(base, "version = 1", "version = 2", 1),
-		strings.Replace(base, "interface =", "Interface =", 1),
-		strings.Replace(base, "overrides = []", `overrides = ["203.0.113.2/24"]`, 1),
-		strings.Replace(base, "17071", "17771", 1),
-		strings.Replace(base, "707", "254", 1),
-		strings.Replace(base, "707", "4294968003", 1),
-		strings.Replace(base, "0xb701", "0x10000b701", 1),
-		strings.Replace(base, "0xb701", "-1", 1),
-		base + "\n[policies.guest.accept]\nsocket-writers = \"invalid\"\n",
-		base + "\n[[policies.guest.split]]\ntable=254\ndevice=\"vpn\"\nprefixes=[\"128.0.0.0/1\",\"192.0.0.0/2\"]\n",
-	} {
-		if _, err := parsePolicies(bad); err == nil {
-			t.Fatalf("accepted invalid file: %s", bad)
-		}
 	}
 }
 
@@ -276,7 +247,7 @@ func TestFixedHelperSelection(t *testing.T) {
 	}
 	p, e := specimen()
 	e.IPHelperUnavailable, e.NFTHelperUnavailable = true, true
-	report := plan("guest", p, e)
+	report := Plan("guest", p, e)
 	for _, id := range []string{"ip-helper-unavailable", "nft-helper-unavailable"} {
 		found := false
 		for _, issue := range report.Issues {
@@ -293,11 +264,11 @@ func TestFixedHelperSelection(t *testing.T) {
 func TestInterfaceAndUnavailableFamilyActions(t *testing.T) {
 	p, e := specimen()
 	p.Overrides = []string{"203.0.113.0/24"}
-	p.Split = []splitDefault{{254, "vpn", [2]string{"0.0.0.0/1", "128.0.0.0/1"}}}
+	p.Split = []config.SplitDefault{{Table: 254, Device: "vpn", Prefixes: [2]string{"0.0.0.0/1", "128.0.0.0/1"}}}
 	e.Families[0].Routes = testRows(`[
 		{"dst":"203.0.113.0/24","gateway":"198.51.100.1","dev":"vpn"},
 		{"dst":"0.0.0.0/1","dev":"vpn"},{"dst":"128.0.0.0/1","dev":"vpn"}]`)
-	r := plan("guest", p, e)
+	r := Plan("guest", p, e)
 	if r.Interface != "a" || r.IfIndex != 3 || r.Families[0].Readiness != "absent" {
 		t.Fatal(r)
 	}
@@ -314,7 +285,91 @@ func TestInterfaceAndUnavailableFamilyActions(t *testing.T) {
 		t.Fatal(r.Families[0].Actions)
 	}
 	e.Links = append(e.Links, e.Links[0])
-	if r = plan("guest", p, e); r.IfIndex != 0 || r.Families[0].Readiness != "unknown" {
+	if r = Plan("guest", p, e); r.IfIndex != 0 || r.Families[0].Readiness != "unknown" {
 		t.Fatal(r)
+	}
+}
+
+func TestGuestIPRuleRendering(t *testing.T) {
+	rows := testRows(`[{"priority":32764,"src":"all","table":"main","suppress_prefixlen":0},
+		{"priority":32765,"not":null,"src":"all","fwmark":"0xca6c","table":"51820"}]`)
+	for _, r := range rows {
+		normalizeRule(r)
+	}
+	if n, ok := number(rows[0]["suppress_prefixlength"]); !ok || n != 0 ||
+		hasKey(rows[0], "not") || !truth(rows[1]["not"]) || hasKey(rows[0], "suppress_prefixlen") {
+		t.Fatal(rows)
+	}
+}
+
+func TestGuestExactSubtractionAndOrdering(t *testing.T) {
+	r := RouteObject{Family: 0, Kind: "selector", Table: 707, Priority: 32761, Mark: 0xb701}
+	owned := row{"priority": "32761", "src": "all", "table": "707", "fwmark": "0xb701"}
+	foreign := row{"priority": "32766", "src": "all", "table": "main"}
+	baseline := Inventory{Stable: true, Families: [2]familyEvidence{{Routes: []row{}, Rules: []row{owned, foreign}}, {Routes: []row{}, Rules: []row{}}}}
+	e, found, err := SubtractOwned(baseline, []RouteObject{r})
+	if err != nil || len(found) != 1 || safeJSON(e.Families[0].Rules) != safeJSON([]row{foreign}) ||
+		len(baseline.Families[0].Rules) != 2 {
+		t.Fatalf("wrong subtraction: %+v %+v %v", e, found, err)
+	}
+	for _, changed := range [][]row{
+		{foreign}, {owned, owned, foreign},
+		{{"priority": "32761", "src": "all", "table": "707", "fwmark": "0xb701", "fwmask": "0xff00"}},
+		{{"priority": "32761", "src": "all", "table": "707", "fwmark": "0xb701", "oif": "b"}},
+	} {
+		e := baseline
+		e.Families[0].Rules = changed
+		if _, _, err := SubtractOwned(e, []RouteObject{r}); err == nil {
+			t.Fatalf("unverified object subtracted: %v", changed)
+		}
+		if _, _, err := SubtractOwned(e, found); err == nil {
+			t.Fatalf("changed journal object subtracted: %v", changed)
+		}
+	}
+	p := config.DirectPolicy{Mark: r.Mark, Table: r.Table, Interface: "b", Priorities: [3]uint32{32760, 32761, 32762}}
+	rs := DesiredObjects(p, Report{IfIndex: 2, Families: [2]familyPlan{{Effective: "ambient"}, {Effective: "direct", Gateway: "fe80::1"}}})
+	for _, r := range rs {
+		if r.Family != 1 {
+			t.Fatal("absent family leaked a staged object")
+		}
+		m := r.message(true)
+		if flags := binary.NativeEndian.Uint16(m[6:8]); flags&(unix.NLM_F_EXCL|unix.NLM_F_CREATE) != (unix.NLM_F_EXCL|unix.NLM_F_CREATE) ||
+			flags&unix.NLM_F_REPLACE != 0 {
+			t.Fatal("routing request not exclusive")
+		}
+	}
+	if len(rs) < 3 || rs[0].Kind != "route" || rs[len(rs)-2].Kind != "exception" || rs[len(rs)-1].Kind != "selector" {
+		t.Fatal("unsafe routing staging order")
+	}
+}
+
+func TestGuestFixedForeignWireGuardShape(t *testing.T) {
+	p := config.DirectPolicy{Mark: 0xb701, Interface: "b", Priorities: [3]uint32{32760, 32761, 32762}}
+	local := row{"priority": "0", "src": "all", "table": "local"}
+	main := row{"priority": "32766", "src": "all", "table": "main"}
+	suppress := row{"priority": "32764", "src": "all", "table": "main", "suppress_prefixlength": "0"}
+	tunnel := row{"priority": "32765", "src": "all", "table": "51820", "not": true, "fwmark": "0xca6c"}
+	def := row{"dst": "default", "dev": "wg0", "table": "51820", "flags": []any{}}
+	e := Inventory{
+		Links: []row{{"ifname": "wg0", "linkinfo": map[string]any{"info_kind": "wireguard"}}},
+		Families: [2]familyEvidence{{Rules: []row{local, suppress, tunnel, main}, Routes: []row{def}},
+			{Rules: []row{local, main}, Routes: []row{}}},
+	}
+	if err := CheckForeign(p, e); err != nil {
+		t.Fatal(err)
+	}
+	e.Families[0].Routes = append(e.Families[0].Routes, row{"dst": "192.0.2.0/24", "dev": "wg0", "table": "51820"})
+	if err := CheckForeign(p, e); err == nil {
+		t.Fatal("later tunnel-specific prefix would be overridden")
+	}
+	e.Families[0].Routes = e.Families[0].Routes[:1]
+	tunnel["priority"] = "32759"
+	if err := CheckForeign(p, e); err == nil {
+		t.Fatal("early tunnel rule could hide direct selector")
+	}
+	tunnel["priority"] = "32765"
+	tunnel["fwmask"] = "0xff00"
+	if err := CheckForeign(p, e); err == nil {
+		t.Fatal("unreviewed masked rule admitted")
 	}
 }

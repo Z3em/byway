@@ -1,4 +1,4 @@
-package main
+package config
 
 import (
 	"debug/elf"
@@ -14,11 +14,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func canonicalPath(path string) bool {
+func CanonicalPath(path string) bool {
 	return path != "/" && filepath.IsAbs(path) && filepath.Clean(path) == path && !strings.ContainsRune(path, 0)
 }
 
-func checkFile(fd int, kind uint32) (unix.Stat_t, error) {
+func CheckFile(fd int, kind uint32) (unix.Stat_t, error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
 		return st, err
@@ -35,8 +35,8 @@ func checkFile(fd int, kind uint32) (unix.Stat_t, error) {
 
 // Walk by directory descriptors without following symlinks. Probe the leaf
 // with O_PATH before opening it for reading, then verify the readable fd.
-func openTrusted(path string) (int, error) {
-	if !canonicalPath(path) {
+func OpenTrusted(path string) (int, error) {
+	if !CanonicalPath(path) {
 		return -1, fmt.Errorf("noncanonical path %q", path)
 	}
 	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -46,7 +46,7 @@ func openTrusted(path string) (int, error) {
 	defer func() { unix.Close(fd) }()
 	parts := strings.Split(path[1:], "/")
 	for _, part := range parts[:len(parts)-1] {
-		if _, err := checkFile(fd, unix.S_IFDIR); err != nil {
+		if _, err := CheckFile(fd, unix.S_IFDIR); err != nil {
 			return -1, err
 		}
 		next, err := unix.Openat(fd, part, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
@@ -56,7 +56,7 @@ func openTrusted(path string) (int, error) {
 		unix.Close(fd)
 		fd = next
 	}
-	if _, err := checkFile(fd, unix.S_IFDIR); err != nil {
+	if _, err := CheckFile(fd, unix.S_IFDIR); err != nil {
 		return -1, err
 	}
 	leaf := parts[len(parts)-1]
@@ -65,7 +65,7 @@ func openTrusted(path string) (int, error) {
 		return -1, err
 	}
 	defer unix.Close(probe)
-	before, err := checkFile(probe, unix.S_IFREG)
+	before, err := CheckFile(probe, unix.S_IFREG)
 	if err != nil {
 		return -1, err
 	}
@@ -73,7 +73,7 @@ func openTrusted(path string) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	after, err := checkFile(result, unix.S_IFREG)
+	after, err := CheckFile(result, unix.S_IFREG)
 	if err != nil || before.Dev != after.Dev || before.Ino != after.Ino {
 		unix.Close(result)
 		if err == nil {
@@ -84,14 +84,14 @@ func openTrusted(path string) (int, error) {
 	return result, nil
 }
 
-func validateTarget(path string) error {
-	fd, err := openTrusted(path)
+func ValidateTarget(path string) error {
+	fd, err := OpenTrusted(path)
 	if err != nil {
 		return err
 	}
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
-	st, err := checkFile(fd, unix.S_IFREG)
+	st, err := CheckFile(fd, unix.S_IFREG)
 	if err != nil {
 		return err
 	}

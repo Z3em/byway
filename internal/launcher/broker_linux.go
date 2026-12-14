@@ -1,85 +1,17 @@
-package main
+package launcher
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"runtime"
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/dkartachov/byway/internal/config"
 )
-
-var guestEnv = []string{"PATH=/usr/bin:/bin", "LANG=C"}
-
-func directCLI(in invocation, status int) (int, error) {
-	if !utf8.ValidString(in.app) {
-		return 125, fmt.Errorf("invalid direct app name")
-	}
-	conn, err := dialGuest(brokerSock)
-	if err != nil {
-		return 125, fmt.Errorf("connecting to broker: %w", err)
-	}
-	defer unix.Close(conn)
-	// The root-owned server cannot be inspected via /proc by this caller.
-	// Protected pathname resolution and kernel peer UID authenticate it.
-	cred, err := unix.GetsockoptUcred(conn, unix.SOL_SOCKET, unix.SO_PEERCRED)
-	if err != nil || cred.Uid != 0 || cred.Gid != 0 {
-		return 125, fmt.Errorf("broker is not root")
-	}
-	p := guestPacket{Kind: "launch", App: in.app, Detach: in.detach}
-	for _, arg := range in.args {
-		p.Args = append(p.Args, []byte(arg))
-	}
-	var streams []int
-	if !in.detach {
-		streams = []int{0, 1, 2}
-	}
-	if err = sendGuest(conn, p, streams...); err != nil {
-		return 125, err
-	}
-	report, _, err := expectGuest(conn, "verified", 0, admitTimeout)
-	if err != nil {
-		return 125, err
-	}
-	if report.Report == nil || report.Report.Policy != "guest" || report.Report.Decision != "verified" {
-		return 125, fmt.Errorf("invalid direct status report")
-	}
-	line := []byte("byway: policy direct profile guest " + safeJSON(report.Report) + "\n")
-	for {
-		n, e := unix.Write(status, line)
-		if e == unix.EINTR && n <= 0 {
-			continue
-		}
-		if e != nil {
-			return 125, fmt.Errorf("writing direct status: %w", e)
-		}
-		if n != len(line) {
-			return 125, io.ErrShortWrite
-		}
-		break
-	}
-	if err = sendGuest(conn, guestPacket{Kind: "ack"}); err != nil {
-		return 125, err
-	}
-	if _, _, err = expectGuest(conn, "exec", 0, admitTimeout); err != nil {
-		return 125, err
-	}
-	if in.detach {
-		return 0, nil
-	}
-	exit, _, err := expectGuest(conn, "exit", 0, 0)
-	if err != nil {
-		return 125, fmt.Errorf("foreground status lost; application may still be running: %w", err)
-	}
-	if exit.Code < 0 || exit.Code > 255 {
-		return 125, fmt.Errorf("invalid app exit code")
-	}
-	return exit.Code, nil
-}
 
 func validateStreams(fds []int) error {
 	if len(fds) != 3 {
@@ -124,7 +56,7 @@ func adminGuest() error {
 	if err != nil {
 		return err
 	}
-	if err = validateTarget(exe); err != nil || !sameObject(exe, "/proc/self/exe") {
+	if err = config.ValidateTarget(exe); err != nil || !sameObject(exe, "/proc/self/exe") {
 		return fmt.Errorf("administrator daemon executable is not trusted: %v", err)
 	}
 	return protectedRuntime()
@@ -134,7 +66,7 @@ func runBroker() error {
 	if err := adminGuest(); err != nil {
 		return err
 	}
-	g, err := loadGuest()
+	g, err := config.LoadGuest()
 	if err != nil {
 		return err
 	}
@@ -143,7 +75,7 @@ func runBroker() error {
 		return err
 	}
 	defer unix.Close(lock)
-	ln, err := listenGuest(brokerSock, 0666)
+	ln, err := listenDaemon(brokerSock, 0666)
 	if err != nil {
 		return err
 	}
@@ -159,7 +91,7 @@ func runBroker() error {
 		if _, err := waitFD(ln, unix.POLLIN, time.Time{}); err != nil {
 			return err
 		}
-		conn, err := acceptGuest(ln)
+		conn, err := acceptDaemon(ln)
 		if err == unix.EAGAIN || err == unix.EINTR {
 			continue
 		}
@@ -169,14 +101,14 @@ func runBroker() error {
 		select {
 		case active <- struct{}{}:
 		default:
-			_ = sendGuest(conn, guestPacket{Kind: "error", Error: "broker launch limit"})
+			_ = sendPacket(conn, packet{Kind: "error", Error: "broker launch limit"})
 			unix.Close(conn)
 			continue
 		}
 		p, detach, err := brokerLaunch(conn, g)
 		if p == nil {
 			if err != nil {
-				_ = sendGuest(conn, guestPacket{Kind: "error", Error: err.Error()})
+				_ = sendPacket(conn, packet{Kind: "error", Error: err.Error()})
 			}
 			unix.Close(conn)
 			<-active
@@ -185,7 +117,7 @@ func runBroker() error {
 		// Once released a child is never killed because of transport, exec
 		// confirmation, shutdown, detach or wait errors.
 		if err != nil {
-			_ = sendGuest(conn, guestPacket{Kind: "error", Error: err.Error()})
+			_ = sendPacket(conn, packet{Kind: "error", Error: err.Error()})
 		}
 		go func() {
 			defer func() { <-active }()
@@ -199,7 +131,7 @@ func runBroker() error {
 				return
 			}
 			if e != nil {
-				_ = sendGuest(conn, guestPacket{Kind: "error", Error: e.Error()})
+				_ = sendPacket(conn, packet{Kind: "error", Error: e.Error()})
 				return
 			}
 			w := state.Sys().(syscall.WaitStatus)
@@ -207,12 +139,12 @@ func runBroker() error {
 			if w.Signaled() {
 				code = 128 + int(w.Signal())
 			}
-			_ = sendGuest(conn, guestPacket{Kind: "exit", Code: code})
+			_ = sendPacket(conn, packet{Kind: "exit", Code: code})
 		}()
 	}
 }
 
-func brokerLaunch(conn int, g guestConfig) (released *os.Process, detach bool, err error) {
+func brokerLaunch(conn int, g config.GuestProfile) (released *os.Process, detach bool, err error) {
 	if _, err = verifyPeer(conn, g.UID, g.GID, false); err != nil {
 		return
 	}
@@ -224,18 +156,19 @@ func brokerLaunch(conn int, g guestConfig) (released *os.Process, detach bool, e
 	}
 	defer closeFDs(streams)
 	detach = req.Detach
-	apps, err := loadConfig()
+	apps, err := config.LoadApps()
 	if err != nil {
 		return nil, detach, err
 	}
 	a, ok := apps[req.App]
-	if !ok || !a.direct || !a.uids[g.UID] {
+	if !ok || !a.Direct() || !a.Allows(g.UID) {
 		return nil, detach, fmt.Errorf("unknown or unauthorized direct app")
 	}
-	if err = validateTarget(a.path); err != nil {
+	path := a.Path()
+	if err = config.ValidateTarget(path); err != nil {
 		return
 	}
-	args := []string{"/proc/self/exe", "--internal-gate", a.path}
+	args := []string{"/proc/self/exe", "--internal-gate", path}
 	for _, b := range req.Args {
 		s := string(b)
 		if strings.ContainsRune(s, 0) {
@@ -248,7 +181,7 @@ func brokerLaunch(conn int, g guestConfig) (released *os.Process, detach bool, e
 			return
 		}
 	}
-	owner, err := dialGuest(ownerSock)
+	owner, err := dialDaemon(ownerSock)
 	if err != nil {
 		return nil, detach, fmt.Errorf("connecting to owner: %w", err)
 	}
@@ -256,10 +189,10 @@ func brokerLaunch(conn int, g guestConfig) (released *os.Process, detach bool, e
 	if _, err = verifyPeer(owner, 0, 0, true); err != nil {
 		return
 	}
-	if err = sendGuest(owner, guestPacket{Kind: "offer"}); err != nil {
+	if err = sendPacket(owner, packet{Kind: "offer"}); err != nil {
 		return
 	}
-	_, fds, err := expectGuest(owner, "cgroup", 1, admitTimeout)
+	_, fds, err := expectPacket(owner, "cgroup", 1, admitTimeout)
 	if err != nil {
 		return
 	}
@@ -307,7 +240,7 @@ func brokerLaunch(conn int, g guestConfig) (released *os.Process, detach bool, e
 	}
 	pidfd := -1
 	p, err := os.StartProcess("/proc/self/exe", args, &os.ProcAttr{
-		Dir: "/", Env: guestEnv, Files: append(files, gateChild, execChild),
+		Dir: "/", Env: gateEnv, Files: append(files, gateChild, execChild),
 		Sys: &syscall.SysProcAttr{Setsid: true, UseCgroupFD: true, CgroupFD: fds[0], PidFD: &pidfd,
 			Credential: &syscall.Credential{Uid: g.UID, Gid: g.GID}},
 	})
@@ -328,51 +261,64 @@ func brokerLaunch(conn int, g guestConfig) (released *os.Process, detach bool, e
 		}
 	}()
 	// The exact child proves it reached the gate before owner readback.
-	if _, _, err = expectGuest(gate[0], "gated", 0, admitTimeout); err != nil {
+	if _, _, err = expectPacket(gate[0], "gated", 0, admitTimeout); err != nil {
 		return
 	}
-	if err = sendGuest(owner, guestPacket{Kind: "child", PID: p.Pid, App: req.App, Target: a.path}, pidfd, gate[0], conn); err != nil {
+	if err = sendPacket(owner, packet{Kind: "child", PID: p.Pid, App: req.App, Target: path}, pidfd, gate[0], conn); err != nil {
 		return
 	}
-	report, _, err := expectGuest(owner, "verified", 0, admitTimeout)
+	report, _, err := expectPacket(owner, "verified", 0, admitTimeout)
 	if err != nil {
 		return
 	}
-	if err = sendGuest(conn, report); err != nil {
+	if err = sendPacket(conn, report); err != nil {
 		return
 	}
-	if _, _, err = expectGuest(conn, "ack", 0, admitTimeout); err != nil {
+	if _, _, err = expectPacket(conn, "ack", 0, admitTimeout); err != nil {
 		return
 	}
 	if !pendingConnection(conn) {
 		return nil, detach, fmt.Errorf("CLI disconnected before release")
 	}
-	if err = sendGuest(owner, guestPacket{Kind: "release"}); err != nil {
+	if err = sendPacket(owner, packet{Kind: "release"}); err != nil {
 		return
 	}
 	// The owner may commit even if its response is lost. After submitting
 	// release, cancel only by closing the gate/channel, never by killing.
 	committed = true
 	released = p
-	if _, _, err = expectGuest(owner, "released", 0, admitTimeout); err != nil {
+	if _, _, err = expectPacket(owner, "released", 0, admitTimeout); err != nil {
 		return
 	}
 	if err = confirmExec(pipe[0]); err != nil {
 		return
 	}
-	err = sendGuest(conn, guestPacket{Kind: "exec"})
+	err = sendPacket(conn, packet{Kind: "exec"})
 	return
 }
 
-func recvLaunch(fd int) (guestPacket, []int, error) {
-	p, fds, err := recvGuest(fd, -1, admitTimeout)
+func recvLaunch(fd int) (packet, []int, error) {
+	p, fds, err := recvPacket(fd, -1, admitTimeout)
 	if err == nil && (p.Kind != "launch" || len(p.Args) > 1024 || len(p.App) > 256 ||
 		p.Detach && len(fds) != 0 || !p.Detach && len(fds) != 3) {
 		closeFDs(fds)
-		return guestPacket{}, nil, fmt.Errorf("invalid launch message")
+		return packet{}, nil, fmt.Errorf("invalid launch message")
 	}
 	return p, fds, err
 }
+
+func requireRoot() error {
+	u, e, s := unix.Getresuid()
+	g, eg, sg := unix.Getresgid()
+	if u != 0 || e != 0 || s != 0 || g != 0 || eg != 0 || sg != 0 {
+		return fmt.Errorf("administrator command requires UID and GID 0")
+	}
+	return nil
+}
+
+// Exec gate and the broker-side exec acknowledgement.
+
+var gateEnv = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 
 func confirmExec(fd int) error {
 	if _, err := waitFD(fd, unix.POLLIN, time.Now().Add(admitTimeout)); err != nil {
@@ -403,7 +349,7 @@ func confirmExec(fd int) error {
 }
 
 func runGate(args []string) {
-	if len(args) == 0 || !canonicalPath(args[0]) {
+	if len(args) == 0 || !config.CanonicalPath(args[0]) {
 		return
 	}
 	cred, err := unix.GetsockoptUcred(3, unix.SOL_SOCKET, unix.SO_PEERCRED)
@@ -420,20 +366,20 @@ func runGate(args []string) {
 	if err = unix.CloseRange(3, ^uint(0), unix.CLOSE_RANGE_CLOEXEC); err != nil {
 		return
 	}
-	if err = sendGuest(3, guestPacket{Kind: "gated"}); err != nil {
+	if err = sendPacket(3, packet{Kind: "gated"}); err != nil {
 		return
 	}
-	if _, _, err = expectGuest(3, "go", 0, 2*admitTimeout); err != nil {
+	if _, _, err = expectPacket(3, "go", 0, 2*admitTimeout); err != nil {
 		return
 	}
 	_ = unix.Close(3)
-	if err = validateTarget(args[0]); err != nil {
+	if err = config.ValidateTarget(args[0]); err != nil {
 		return
 	}
 	if _, err = unix.Write(4, []byte{1}); err != nil {
 		return
 	}
-	if err = syscall.Exec(args[0], args, guestEnv); err != nil {
+	if err = syscall.Exec(args[0], args, gateEnv); err != nil {
 		_, _ = unix.Write(4, []byte(err.Error()))
 	}
 }

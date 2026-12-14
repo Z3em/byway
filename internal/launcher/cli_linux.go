@@ -1,14 +1,20 @@
-package main
+package launcher
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/dkartachov/byway/internal/config"
+	"github.com/dkartachov/byway/internal/routing"
 )
 
 type invocation struct {
@@ -104,16 +110,17 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	apps, err := loadConfig()
+	apps, err := config.LoadApps()
 	if err != nil {
-		return fmt.Errorf("%s: %w", configPath, err)
+		return fmt.Errorf("%s: %w", config.AppsPath, err)
 	}
 	a, ok := apps[in.app]
-	if !ok || !a.uids[uid] {
+	if !ok || !a.Allows(uid) {
 		return fmt.Errorf("app %q is unknown or not authorized", in.app)
 	}
-	if err := validateTarget(a.path); err != nil {
-		return fmt.Errorf("target %q: %w", a.path, err)
+	path := a.Path()
+	if err := config.ValidateTarget(path); err != nil {
+		return fmt.Errorf("target %q: %w", path, err)
 	}
 
 	status := in.status
@@ -124,7 +131,7 @@ func run(args []string) error {
 		}
 		defer unix.Close(status)
 	}
-	if a.direct {
+	if a.Direct() {
 		code, err := directCLI(in, status)
 		if err != nil {
 			return err
@@ -139,7 +146,7 @@ func run(args []string) error {
 		}
 		defer null.Close()
 	}
-	argv := append([]string{a.path}, in.args...)
+	argv := append([]string{path}, in.args...)
 	env := os.Environ()
 
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
@@ -152,14 +159,14 @@ func run(args []string) error {
 		return fmt.Errorf("writing policy report: %w", err)
 	}
 	if !in.detach {
-		return fmt.Errorf("exec %q: %w", a.path, syscall.Exec(a.path, argv, env))
+		return fmt.Errorf("exec %q: %w", path, syscall.Exec(path, argv, env))
 	}
-	p, err := os.StartProcess(a.path, argv, &os.ProcAttr{
+	p, err := os.StartProcess(path, argv, &os.ProcAttr{
 		Env: env, Files: []*os.File{null, null, null},
 		Sys: &syscall.SysProcAttr{Setsid: true},
 	})
 	if err != nil {
-		return fmt.Errorf("starting %q: %w", a.path, err)
+		return fmt.Errorf("starting %q: %w", path, err)
 	}
 	// StartProcess already received the exec handshake. Do not wait for the app.
 	_ = p.Release()
@@ -168,22 +175,29 @@ func run(args []string) error {
 
 func reportHost(fd int) error {
 	const line = "byway: policy host\n"
+	n, err := writeStatus(fd, []byte(line))
+	if err != nil {
+		return err
+	}
+	if n != len(line) {
+		return fmt.Errorf("short status write")
+	}
+	return nil
+}
+
+// A status record is written once; only retry an interrupted write that made
+// no progress. Callers give short writes their own diagnostics.
+func writeStatus(fd int, line []byte) (int, error) {
 	for {
-		n, err := unix.Write(fd, []byte(line))
+		n, err := unix.Write(fd, line)
 		if err == unix.EINTR && n <= 0 {
 			continue
 		}
-		if err != nil {
-			return err
-		}
-		if n != len(line) {
-			return fmt.Errorf("short status write")
-		}
-		return nil
+		return n, err
 	}
 }
 
-func main() {
+func Main() {
 	// no_new_privs is per-thread; keep the same thread through exec or fork.
 	runtime.LockOSThread()
 	if len(os.Args) > 1 {
@@ -227,4 +241,91 @@ func main() {
 		_, _ = unix.Write(2, []byte(fmt.Sprintf("byway: %v\n", err)))
 		os.Exit(125)
 	}
+}
+
+func runPlan(args []string, out io.Writer) (int, error) {
+	if len(args) != 1 || !config.ValidPolicyName(args[0]) {
+		return 125, fmt.Errorf("usage: byway --plan POLICY")
+	}
+	if u, e, s := unix.Getresuid(); u != 0 || e != 0 || s != 0 {
+		return 125, fmt.Errorf("--plan requires real, effective and saved UID 0")
+	}
+	policies, err := config.LoadPolicies()
+	if err != nil {
+		return 125, err
+	}
+	p, ok := policies[args[0]]
+	if !ok {
+		return 125, fmt.Errorf("unknown policy %q", args[0])
+	}
+	report := routing.Plan(args[0], p, routing.ReadInventory())
+	if err := json.NewEncoder(out).Encode(report); err != nil {
+		return 125, fmt.Errorf("writing plan report: %w", err)
+	}
+	if report.Decision == "refuse" {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+// Direct launch client.
+
+func directCLI(in invocation, status int) (int, error) {
+	if !utf8.ValidString(in.app) {
+		return 125, fmt.Errorf("invalid direct app name")
+	}
+	conn, err := dialDaemon(brokerSock)
+	if err != nil {
+		return 125, fmt.Errorf("connecting to broker: %w", err)
+	}
+	defer unix.Close(conn)
+	// The root-owned server cannot be inspected via /proc by this caller.
+	// Protected pathname resolution and kernel peer UID authenticate it.
+	cred, err := unix.GetsockoptUcred(conn, unix.SOL_SOCKET, unix.SO_PEERCRED)
+	if err != nil || cred.Uid != 0 || cred.Gid != 0 {
+		return 125, fmt.Errorf("broker is not root")
+	}
+	p := packet{Kind: "launch", App: in.app, Detach: in.detach}
+	for _, arg := range in.args {
+		p.Args = append(p.Args, []byte(arg))
+	}
+	var streams []int
+	if !in.detach {
+		streams = []int{0, 1, 2}
+	}
+	if err = sendPacket(conn, p, streams...); err != nil {
+		return 125, err
+	}
+	report, _, err := expectPacket(conn, "verified", 0, admitTimeout)
+	if err != nil {
+		return 125, err
+	}
+	if report.Report == nil || report.Report.Policy != "guest" || report.Report.Decision != "verified" {
+		return 125, fmt.Errorf("invalid direct status report")
+	}
+	line := []byte("byway: policy direct profile guest " + marshalReport(report.Report) + "\n")
+	n, err := writeStatus(status, line)
+	if err != nil {
+		return 125, fmt.Errorf("writing direct status: %w", err)
+	}
+	if n != len(line) {
+		return 125, io.ErrShortWrite
+	}
+	if err = sendPacket(conn, packet{Kind: "ack"}); err != nil {
+		return 125, err
+	}
+	if _, _, err = expectPacket(conn, "exec", 0, admitTimeout); err != nil {
+		return 125, err
+	}
+	if in.detach {
+		return 0, nil
+	}
+	exit, _, err := expectPacket(conn, "exit", 0, 0)
+	if err != nil {
+		return 125, fmt.Errorf("foreground status lost; application may still be running: %w", err)
+	}
+	if exit.Code < 0 || exit.Code > 255 {
+		return 125, fmt.Errorf("invalid app exit code")
+	}
+	return exit.Code, nil
 }

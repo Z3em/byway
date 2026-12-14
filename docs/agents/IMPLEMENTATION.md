@@ -5,18 +5,24 @@ defines behavior. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
 not tests of the successor.
 
-## Starting point
+## Source and test boundaries
 
-Keep the Go module and build one normal `byway` binary. The inherited
-entry point runs a different product. Do not retain its process scanner,
-post-exec enrollment, object adoption or shutdown teardown as successor
-paths. Review `config.go`, `route.go` and `routemon.go` for individually
-reusable code. Replace obsolete paths deliberately, updating the README
-and example alongside them. Never interpret old configuration as launch
-authorization.
+Build one normal `byway` binary from the module root. The inherited
+scanner and routing daemon were removed in M1. Do not restore process
+scanning, post-exec enrollment or object adoption. Never interpret old
+configuration as launch authorization.
 
-Separate configuration, launch and policy responsibilities. Keep one
-maintained guest test outside production code. Reuse the topology and
+`main.go` delegates to `internal/launcher`. Keep dependencies one-way:
+
+- `internal/config` owns trusted file and executable checks and the
+  application, policy and guest reservation schemas.
+- `internal/routing` uses config types for live inventory, planning,
+  route selection, netlink operations and owned-object comparisons.
+- `internal/launcher` coordinates the CLI, broker, pre-exec gate, IPC,
+  policy owner, issuance record and cgroup classifier. It decides when
+  to mutate routing or release a child. Keep the planner read-only.
+
+Keep one maintained guest suite outside production code. Reuse the topology and
 assertions from `dev-policy-routing` at `264e2b4`, not its substitute
 classifier, test supervisor or collection of experiment modes. No
 test-only daemon entry points or generated logs in Git.

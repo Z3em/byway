@@ -1,20 +1,21 @@
-package main
+package routing
 
 import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/dkartachov/byway/internal/config"
 )
 
 type row map[string]any
 
 // Nil dumps denote unavailable evidence; an empty non-nil dump was observed.
 type familyEvidence struct{ Routes, Rules []row }
-type inventory struct {
+type Inventory struct {
 	IPHelperUnavailable, NFTHelperUnavailable bool
 	Boot, Namespace                           string
 	Stable                                    bool
@@ -53,7 +54,7 @@ type resourcePlan struct {
 	Priorities [3]uint32 `json:"priorities"`
 	State      string    `json:"state"`
 }
-type planReport struct {
+type Report struct {
 	Version       int           `json:"version"`
 	Policy        string        `json:"policy"`
 	Interface     string        `json:"interface"`
@@ -83,7 +84,7 @@ func number(v any) (uint32, bool) {
 		n, err := strconv.ParseUint(s, base, 32)
 		return uint32(n), err == nil
 	}
-	return uintValue(v)
+	return config.Uint32(v)
 }
 func tableID(v any) (uint32, bool) {
 	switch v {
@@ -129,7 +130,7 @@ func safeJSON(v any) string {
 	return string(b)
 }
 
-func (r *planReport) issue(id, kind, family, reason string) {
+func (r *Report) issue(id, kind, family, reason string) {
 	for _, issue := range r.Issues {
 		if issue.ID == id {
 			return
@@ -138,8 +139,8 @@ func (r *planReport) issue(id, kind, family, reason string) {
 	r.Issues = append(r.Issues, planIssue{ID: id, Kind: kind, Family: family, Reason: reason})
 }
 
-func plan(name string, p directPolicy, e inventory) planReport {
-	r := planReport{Version: plannerVersion, Policy: name, Interface: p.Interface, Decision: "refuse", Authority: "planner-only",
+func Plan(name string, p config.DirectPolicy, e Inventory) Report {
+	r := Report{Version: plannerVersion, Policy: name, Interface: p.Interface, Decision: "refuse", Authority: "planner-only",
 		Ownership: "unproven", Compatibility: "bounded", Resources: resourcePlan{p.Mark, p.Table, p.Priorities, "vacant"},
 		Issues: []planIssue{}}
 	if !e.Stable || e.Boot == "" || e.Namespace == "" {
@@ -223,18 +224,18 @@ func plan(name string, p directPolicy, e inventory) planReport {
 	return r
 }
 
-func (r *planReport) resourceUnknown(family string) {
+func (r *Report) resourceUnknown(family string) {
 	if r.Resources.State != "collision" {
 		r.Resources.State = "unknown"
 	}
 	r.issue(family+".resources-unobserved", "resource", family, "Cannot verify vacancy of declared routing slots")
 }
-func (r *planReport) collision(family string) {
+func (r *Report) collision(family string) {
 	r.Resources.State = "collision"
 	r.issue(family+".resource-collision", "resource", family, "Declared table, rule priority or exact rule mark is already in use")
 }
 
-func (r *planReport) routing(p directPolicy, e familyEvidence, family string) {
+func (r *Report) routing(p config.DirectPolicy, e familyEvidence, family string) {
 	if e.Routes == nil || e.Rules == nil {
 		r.resourceUnknown(family)
 	}
@@ -305,238 +306,4 @@ func (r *planReport) routing(p directPolicy, e familyEvidence, family string) {
 	if e.Rules != nil && localRules != 1 {
 		r.issue(family+".local-routing", "conflict", family, "Stock first local lookup is missing or ambiguous")
 	}
-}
-
-func routeKind(r row) string {
-	if s := text(r, "type"); s != "" {
-		return s
-	}
-	return "unicast"
-}
-func routeDenial(r row) bool {
-	switch routeKind(r) {
-	case "blackhole", "unreachable", "prohibit":
-		return true
-	}
-	return false
-}
-func plainRoute(r row) bool {
-	flags, _ := r["flags"].([]any)
-	return routeKind(r) == "unicast" && (r["flags"] == nil || len(flags) == 0 && flags != nil) &&
-		hasOnly(r, "dst dev gateway table type protocol scope prefsrc metric flags pref expires")
-}
-func familyAddr(a netip.Addr, i int) bool {
-	return a.IsValid() && !a.Is4In6() && a.Zone() == "" && a.Is4() == (i == 0)
-}
-func routePrefix(r row, i int) (netip.Prefix, bool) {
-	s := text(r, "dst")
-	if p, err := netip.ParsePrefix(s); err == nil && familyAddr(p.Addr(), i) {
-		return p.Masked(), true
-	}
-	if a, err := netip.ParseAddr(s); err == nil && familyAddr(a, i) {
-		return netip.PrefixFrom(a, a.BitLen()), true
-	}
-	return netip.Prefix{}, false
-}
-func defaultRoute(r row, i int) bool {
-	if text(r, "dst") == "default" {
-		return true
-	}
-	p, ok := routePrefix(r, i)
-	return ok && p.Bits() == 0
-}
-func connected(r row, i int) bool {
-	p, valid := routePrefix(r, i)
-	if !valid || p.Bits() == 0 || !plainRoute(r) || text(r, "dev") == "" || r["gateway"] != nil {
-		return false
-	}
-	proto := text(r, "protocol")
-	if r["expires"] != nil && zeroOrMissing(r, "expires") {
-		return false
-	}
-	return proto == "kernel" && (text(r, "scope") == "link" || i == 1)
-}
-func scoped(p netip.Prefix, partial bool) bool {
-	check := func(scope string) bool {
-		s := netip.MustParsePrefix(scope)
-		return partial && p.Overlaps(s) || s.Bits() <= p.Bits() && s.Contains(p.Addr())
-	}
-	if p.Addr().Is4() {
-		return check("127.0.0.0/8") || check("169.254.0.0/16") ||
-			check("224.0.0.0/4") || check("0.0.0.0/8") || check("255.255.255.255/32")
-	}
-	return check("fe80::/10") || check("ff00::/8") || check("::/127") || check("::ffff:0:0/96")
-}
-
-func findUplink(links []row, name string) (row, string) {
-	var link row
-	for _, l := range links {
-		if text(l, "ifname") == name {
-			if link != nil {
-				return nil, "Ambiguous interface identity"
-			}
-			link = l
-		}
-	}
-	return link, ""
-}
-
-func uplinkIndex(link row) uint32 {
-	index, ok := number(link["ifindex"])
-	if !ok || text(link, "address") == "" || text(link, "link_type") != "ether" {
-		return 0
-	}
-	return index
-}
-
-func (f *familyPlan) discover(report *planReport, p directPolicy, e inventory, i int, link row, linkErr string) {
-	family := f.Family
-	unknown := func(reason string) { report.issue(family+".readiness", "readiness", family, reason) }
-	routes := e.Families[i].Routes
-	if e.Links == nil || e.Addresses == nil || routes == nil {
-		unknown("Link, address or route dump unavailable")
-		return
-	}
-	if linkErr != "" {
-		unknown(linkErr)
-		return
-	}
-	if link == nil {
-		f.Readiness = "absent"
-		return
-	}
-	index := uplinkIndex(link)
-	if index == 0 {
-		unknown("Unsupported uplink identity")
-		return
-	}
-	if !arrayHas(link["flags"], "UP") || text(link, "operstate") == "DOWN" || text(link, "operstate") == "LOWERLAYERDOWN" {
-		f.Readiness = "absent"
-		return
-	}
-	if !arrayHas(link["flags"], "LOWER_UP") {
-		unknown("Carrier not verified")
-		return
-	}
-	found, source, uncertain := false, false, false
-	for _, l := range e.Addresses {
-		if text(l, "ifname") != p.Interface {
-			continue
-		}
-		n, ok := number(l["ifindex"])
-		a, aok := l["addr_info"].([]any)
-		if found || !ok || n != index || !aok {
-			unknown("Address dump does not match uplink identity")
-			return
-		}
-		found = true
-		for _, v := range a {
-			ar, ok := v.(map[string]any)
-			if !ok {
-				uncertain = true
-				continue
-			}
-			if text(ar, "family") != []string{"inet", "inet6"}[i] || text(ar, "scope") != "global" {
-				continue
-			}
-			addr, err := netip.ParseAddr(text(ar, "local"))
-			if err != nil || !familyAddr(addr, i) || !addr.IsGlobalUnicast() || addr.IsLinkLocalUnicast() {
-				uncertain = true
-				continue
-			}
-			if truth(ar["dadfailed"]) {
-				continue
-			}
-			if truth(ar["tentative"]) || arrayHas(ar["flags"], "tentative") {
-				uncertain = true
-				continue
-			}
-			if valid, known := number(ar["valid_life_time"]); !known || valid == 0 {
-				uncertain = true
-				continue
-			}
-			source = true
-		}
-	}
-	if !found || !source && uncertain {
-		unknown("Address coverage or source usability is uncertain")
-		return
-	}
-	if !source {
-		f.Readiness = "absent"
-		return
-	}
-	best := ^uint32(0)
-	candidate := false
-	alternate := false
-	for _, rt := range routes {
-		if !defaultRoute(rt, i) {
-			continue
-		}
-		t, tok := routeTable(rt)
-		if !tok {
-			unknown("Default route table is not understood")
-			return
-		}
-		if t != 254 {
-			alternate = alternate || text(rt, "dev") == p.Interface || rt["nexthops"] != nil || rt["nhid"] != nil
-			continue
-		}
-		if text(rt, "dev") != p.Interface {
-			if rt["nexthops"] != nil || rt["nhid"] != nil {
-				unknown("A main default has unresolved nexthops")
-				return
-			}
-			continue
-		}
-		gw, err := netip.ParseAddr(text(rt, "gateway"))
-		if !plainRoute(rt) || err != nil || !familyAddr(gw, i) ||
-			(!gw.IsGlobalUnicast() && !(i == 1 && gw.IsLinkLocalUnicast())) {
-			unknown("Unsupported uplink default")
-			return
-		}
-		if rt["expires"] != nil {
-			valid, ok := number(rt["expires"])
-			if !ok || valid == 0 {
-				unknown("Uplink default is expiring or expiry is unrecognized")
-				return
-			}
-		}
-		onlink := i == 1 && gw.IsLinkLocalUnicast()
-		for _, c := range routes {
-			t, ok := routeTable(c)
-			if ok && t == 254 && text(c, "dev") == p.Interface && connected(c, i) {
-				prefix, _ := routePrefix(c, i)
-				onlink = onlink || prefix.Contains(gw)
-			}
-		}
-		if !onlink {
-			unknown("Gateway has no verified on-link context")
-			return
-		}
-		metric, ok := number(rt["metric"])
-		if rt["metric"] != nil && !ok {
-			unknown("Unrecognized route metric")
-			return
-		}
-		if !candidate || metric < best {
-			candidate, best, f.Gateway = true, metric, gw.String()
-		} else if metric == best && f.Gateway != gw.String() {
-			f.Gateway = ""
-		}
-	}
-	if !candidate {
-		if alternate {
-			unknown("Uplink default may exist only in an unsupported forwarding table")
-			return
-		}
-		f.Readiness = "absent"
-		return
-	}
-	if f.Gateway == "" {
-		unknown("Best-metric gateways are ambiguous")
-		return
-	}
-	f.Readiness = "ready"
-	f.Actions = append(f.Actions, planAction{Kind: "direct-default"})
 }

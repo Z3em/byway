@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"bytes"
@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/dkartachov/byway/internal/config"
+	"github.com/dkartachov/byway/internal/routing"
 )
 
 const (
@@ -22,7 +25,7 @@ const (
 	admitTimeout = 35 * time.Second
 )
 
-type guestPacket struct {
+type packet struct {
 	Kind   string
 	App    string
 	Target string
@@ -30,7 +33,7 @@ type guestPacket struct {
 	Detach bool
 	PID    int
 	Code   int
-	Report *planReport
+	Report *routing.Report
 	Error  string
 }
 
@@ -65,7 +68,7 @@ func waitFD(fd int, events int16, until time.Time) (int16, error) {
 	}
 }
 
-func sendGuest(fd int, p guestPacket, fds ...int) error {
+func sendPacket(fd int, p packet, fds ...int) error {
 	b, err := json.Marshal(p)
 	if err != nil {
 		return err
@@ -87,7 +90,7 @@ func sendGuest(fd int, p guestPacket, fds ...int) error {
 	return nil
 }
 
-func recvGuest(fd int, count int, timeout time.Duration) (p guestPacket, fds []int, err error) {
+func recvPacket(fd int, count int, timeout time.Duration) (p packet, fds []int, err error) {
 	var until time.Time
 	if timeout != 0 {
 		until = time.Now().Add(timeout)
@@ -149,8 +152,8 @@ func recvGuest(fd int, count int, timeout time.Duration) (p guestPacket, fds []i
 	return
 }
 
-func expectGuest(fd int, kind string, count int, timeout time.Duration) (guestPacket, []int, error) {
-	p, rights, err := recvGuest(fd, count, timeout)
+func expectPacket(fd int, kind string, count int, timeout time.Duration) (packet, []int, error) {
+	p, rights, err := recvPacket(fd, count, timeout)
 	if err == nil && p.Kind != kind {
 		closeFDs(rights)
 		rights = nil
@@ -236,7 +239,7 @@ func procCredentials(pid int, uid, gid uint32, child bool) bool {
 // SO_PEERPIDFD binds verification to the original socket peer, not a
 // subsequently reused numerical PID (Linux >= 6.5).
 func verifyPeer(fd int, uid, gid uint32, trusted bool) (int, error) {
-	const soPeerPIDFD = 77 // asm-generic Linux ABI; M3 is amd64 only
+	const soPeerPIDFD = 77 // asm-generic Linux ABI; guest daemons are amd64 only
 	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
 	if err != nil {
 		return 0, err
@@ -260,7 +263,7 @@ func verifyPeer(fd int, uid, gid uint32, trusted bool) (int, error) {
 	return pid, nil
 }
 
-func dialGuest(path string) (int, error) {
+func dialDaemon(path string) (int, error) {
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
 	if err != nil {
 		return -1, err
@@ -281,7 +284,7 @@ func protectedRuntime() error {
 		return err
 	}
 	defer unix.Close(fd)
-	_, err = checkFile(fd, unix.S_IFDIR)
+	_, err = config.CheckFile(fd, unix.S_IFDIR)
 	return err
 }
 
@@ -290,7 +293,7 @@ func daemonLock(path string) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	st, err := checkFile(fd, unix.S_IFREG)
+	st, err := config.CheckFile(fd, unix.S_IFREG)
 	if err == nil && (st.Mode&0777 != 0600 || st.Nlink != 1) {
 		err = fmt.Errorf("unsafe daemon lock")
 	}
@@ -305,7 +308,7 @@ func daemonLock(path string) (int, error) {
 }
 
 // Caller holds the corresponding daemon lock in a protected directory.
-func listenGuest(path string, mode uint32) (int, error) {
+func listenDaemon(path string, mode uint32) (int, error) {
 	var st unix.Stat_t
 	err := unix.Lstat(path, &st)
 	if err == nil {
@@ -335,7 +338,7 @@ func listenGuest(path string, mode uint32) (int, error) {
 	return fd, nil
 }
 
-func acceptGuest(fd int) (int, error) {
+func acceptDaemon(fd int) (int, error) {
 	c, _, err := unix.Accept4(fd, unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK)
 	return c, err
 }

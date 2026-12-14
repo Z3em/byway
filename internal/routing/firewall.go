@@ -1,4 +1,4 @@
-package main
+package routing
 
 import "net/netip"
 
@@ -6,7 +6,7 @@ func object(v any) row { r, _ := v.(map[string]any); return r }
 
 // Only report preservation for output filter chains composed entirely of
 // invariant predicates and terminal drops. Everything else needs coverage.
-func (r *planReport) firewall(mark uint32, nft []row) {
+func (r *Report) firewall(mark uint32, nft []row) {
 	if nft == nil {
 		r.issue("nft-unavailable", "unknown", "", "Native nftables ruleset could not be collected")
 		return

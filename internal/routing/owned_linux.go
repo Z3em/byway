@@ -1,4 +1,4 @@
-package main
+package routing
 
 import (
 	"encoding/binary"
@@ -9,9 +9,11 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/dkartachov/byway/internal/config"
 )
 
-type guestRoute struct {
+type RouteObject struct {
 	Family                         int
 	Kind                           string
 	Table, Priority, Mark, IfIndex uint32
@@ -19,24 +21,24 @@ type guestRoute struct {
 	Seen                           row `json:",omitempty"`
 }
 
-func desiredGuestRoutes(p directPolicy, report planReport) (out []guestRoute) {
+func DesiredObjects(p config.DirectPolicy, report Report) (out []RouteObject) {
 	for i, fp := range report.Families {
 		if fp.Effective != "direct" {
 			continue
 		}
-		out = append(out, guestRoute{Family: i, Kind: "route", Table: p.Table,
+		out = append(out, RouteObject{Family: i, Kind: "route", Table: p.Table,
 			IfIndex: report.IfIndex, Device: p.Interface, Gateway: fp.Gateway})
 		prefixes := []string{"0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 224.0.0.0/4 255.255.255.255/32", "::/127 fe80::/10 ff00::/8"}[i]
 		for _, prefix := range strings.Fields(prefixes) {
-			out = append(out, guestRoute{Family: i, Kind: "throw", Table: p.Table, Destination: prefix})
+			out = append(out, RouteObject{Family: i, Kind: "throw", Table: p.Table, Destination: prefix})
 		}
-		out = append(out, guestRoute{Family: i, Kind: "exception", Table: 254, Priority: p.Priorities[0], Mark: p.Mark},
-			guestRoute{Family: i, Kind: "selector", Table: p.Table, Priority: p.Priorities[1], Mark: p.Mark})
+		out = append(out, RouteObject{Family: i, Kind: "exception", Table: 254, Priority: p.Priorities[0], Mark: p.Mark},
+			RouteObject{Family: i, Kind: "selector", Table: p.Table, Priority: p.Priorities[1], Mark: p.Mark})
 	}
 	return
 }
 
-func (r guestRoute) rule() bool { return r.Kind == "exception" || r.Kind == "selector" }
+func (r RouteObject) rule() bool { return r.Kind == "exception" || r.Kind == "selector" }
 
 func appendRTAttr(b []byte, typ uint16, val []byte) []byte {
 	l := 4 + len(val)
@@ -47,7 +49,7 @@ func appendRTAttr(b []byte, typ uint16, val []byte) []byte {
 	return append(b, make([]byte, align-l)...)
 }
 
-func (r guestRoute) message(add bool) []byte {
+func (r RouteObject) message(add bool) []byte {
 	family := []byte{unix.AF_INET, unix.AF_INET6}[r.Family]
 	body := make([]byte, 12)
 	body[0] = family
@@ -100,7 +102,7 @@ func (r guestRoute) message(add bool) []byte {
 	return append(b, body...)
 }
 
-func (r guestRoute) mutate(add bool) error {
+func (r RouteObject) Mutate(add bool) error {
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
 		return err
@@ -145,7 +147,7 @@ func markMatch(r row) (uint32, uint32, bool) {
 	return m, mask, ok && mok
 }
 
-func (r guestRoute) matches(got row) bool {
+func (r RouteObject) matches(got row) bool {
 	if r.Seen != nil {
 		return safeJSON(r.Seen) == safeJSON(got)
 	}
@@ -184,7 +186,7 @@ func (r guestRoute) matches(got row) bool {
 
 // Each journaled object must be present exactly once. No object is deducted
 // merely because it occupies a reserved slot or shares a mark.
-func subtractGuest(e inventory, rs []guestRoute) (inventory, []guestRoute, error) {
+func SubtractOwned(e Inventory, rs []RouteObject) (Inventory, []RouteObject, error) {
 	if !e.Stable {
 		return e, nil, fmt.Errorf("unstable routing inventory")
 	}
@@ -219,10 +221,10 @@ func subtractGuest(e inventory, rs []guestRoute) (inventory, []guestRoute, error
 	return e, out, nil
 }
 
-// M3 does not interpret general policy routing. Bound the forwarding shapes
+// The owner does not interpret general policy routing. Bound forwarding shapes
 // more narrowly than the read-only planner: stock and the late WireGuard
 // default-only rule pair. No other forwarding table may hide specifics.
-func fixedForeign(p directPolicy, e inventory) error {
+func CheckForeign(p config.DirectPolicy, e Inventory) error {
 	for i, f := range e.Families {
 		var tunnel uint32
 		var suppressPriority, tunnelPriority uint32
@@ -252,7 +254,7 @@ func fixedForeign(p directPolicy, e inventory) error {
 				continue
 			}
 			m, mask, mok := markMatch(r)
-			if m != 0 && m != p.Mark && mok && mask == ^uint32(0) && m == t && usableTable(t) &&
+			if m != 0 && m != p.Mark && mok && mask == ^uint32(0) && m == t && config.UsableTable(t) &&
 				truth(r["not"]) && hasOnly(r, "priority src table protocol fwmark fwmask not") {
 				selectTunnel++
 				tunnel = t
@@ -296,7 +298,17 @@ func fixedForeign(p directPolicy, e inventory) error {
 	return nil
 }
 
-func routeError(action string, r guestRoute, err error) error {
+// ResourcesVacant checks that the foreign inventory does not occupy a reserved
+// rule priority, routing table or exact mark.
+func ResourcesVacant(p config.DirectPolicy, e Inventory) bool {
+	res := Report{Resources: resourcePlan{State: "vacant"}}
+	for i, f := range e.Families {
+		res.routing(p, f, [2]string{"ipv4", "ipv6"}[i])
+	}
+	return res.Resources.State == "vacant"
+}
+
+func ObjectError(action string, r RouteObject, err error) error {
 	if errors.Is(err, unix.EEXIST) {
 		return fmt.Errorf("%s %s collided; refusing adoption: %w", action, r.Kind, err)
 	}

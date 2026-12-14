@@ -1,4 +1,4 @@
-package main
+package routing
 
 import (
 	"bytes"
@@ -13,12 +13,11 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/dkartachov/byway/internal/config"
 )
 
-const (
-	policiesPath = "/etc/byway/policies.toml"
-	dumpLimit    = 2 << 20
-)
+const dumpLimit = 2 << 20
 
 type boundedDump struct{ buf bytes.Buffer }
 
@@ -133,12 +132,12 @@ func normalizeRule(r row) {
 	}
 }
 
-func liveInventory() inventory {
+func ReadInventory() Inventory {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	ipTool := selectHelper(validateTarget, "/usr/bin/ip", "/usr/sbin/ip")
-	nftTool := selectHelper(validateTarget, "/usr/sbin/nft", "/usr/bin/nft")
-	read := func() (e inventory) {
+	ipTool := selectHelper(config.ValidateTarget, "/usr/bin/ip", "/usr/sbin/ip")
+	nftTool := selectHelper(config.ValidateTarget, "/usr/sbin/nft", "/usr/bin/nft")
+	read := func() (e Inventory) {
 		e.Boot, e.Namespace = inventoryIdentity()
 		e.IPHelperUnavailable, e.NFTHelperUnavailable = ipTool == "", nftTool == ""
 		ip := func(args ...string) []row {
@@ -177,39 +176,4 @@ func liveInventory() inventory {
 	boot, ns := inventoryIdentity()
 	a.Stable = ctx.Err() == nil && a.Boot == boot && a.Namespace == ns && safeJSON(a) == safeJSON(b)
 	return a
-}
-
-func runPlan(args []string, out io.Writer) (int, error) {
-	if len(args) != 1 || !policyName.MatchString(args[0]) {
-		return 125, fmt.Errorf("usage: byway --plan POLICY")
-	}
-	if u, e, s := unix.Getresuid(); u != 0 || e != 0 || s != 0 {
-		return 125, fmt.Errorf("--plan requires real, effective and saved UID 0")
-	}
-	fd, err := openTrusted(policiesPath)
-	if err != nil {
-		return 125, fmt.Errorf("%s: %w", policiesPath, err)
-	}
-	f := os.NewFile(uintptr(fd), policiesPath)
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxConfig+1))
-	if err != nil {
-		return 125, err
-	}
-	policies, err := parsePolicies(string(b))
-	if err != nil {
-		return 125, fmt.Errorf("%s: %w", policiesPath, err)
-	}
-	p, ok := policies[args[0]]
-	if !ok {
-		return 125, fmt.Errorf("unknown policy %q", args[0])
-	}
-	report := plan(args[0], p, liveInventory())
-	if err := json.NewEncoder(out).Encode(report); err != nil {
-		return 125, fmt.Errorf("writing plan report: %w", err)
-	}
-	if report.Decision == "refuse" {
-		return 1, nil
-	}
-	return 0, nil
 }

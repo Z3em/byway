@@ -1,4 +1,4 @@
-package main
+package launcher
 
 import (
 	"fmt"
@@ -33,15 +33,15 @@ func bpfCall[T any](cmd int, a *T) (int, error) {
 	return bpf(cmd, unsafe.Pointer(a), unsafe.Sizeof(*a))
 }
 
-type guestBPF struct {
+type socketClassifier struct {
 	mapFD, progFD, linkFD int
 	mapPinned, linkPinned bool
 	MapID, ProgID, LinkID uint32
 }
 
-func emptyBPF() guestBPF { return guestBPF{mapFD: -1, progFD: -1, linkFD: -1} }
+func emptyBPF() socketClassifier { return socketClassifier{mapFD: -1, progFD: -1, linkFD: -1} }
 
-func (b *guestBPF) close() {
+func (b *socketClassifier) close() {
 	closeFDs([]int{b.linkFD, b.progFD, b.mapFD})
 	b.linkFD, b.progFD, b.mapFD = -1, -1, -1
 }
@@ -76,7 +76,7 @@ func markInstructions(mapFD int) []bpfInstruction {
 	}
 }
 
-func (b *guestBPF) prepare(mark uint32) error {
+func (b *socketClassifier) prepare(mark uint32) error {
 	create := [5]uint32{unix.BPF_MAP_TYPE_HASH, 4, 4, 1, 0}
 	fd, err := bpfCall(unix.BPF_MAP_CREATE, &create)
 	if err != nil {
@@ -148,7 +148,7 @@ func bpfInfo[T any](fd int, out *T) error {
 	return err
 }
 
-func (b guestBPF) checkMapProgram(mark uint32) (uint32, uint32, error) {
+func (b socketClassifier) checkMapProgram(mark uint32) (uint32, uint32, error) {
 	var m [6]uint32
 	if err := bpfInfo(b.mapFD, &m); err != nil {
 		return 0, 0, err
@@ -203,7 +203,7 @@ func querySocketHook(cgroup int, want uint32) error {
 	return fmt.Errorf("unexpected effective socket classifier(s)")
 }
 
-func (b *guestBPF) attach(cgroup int, ino uint64) error {
+func (b *socketClassifier) attach(cgroup int, ino uint64) error {
 	a := [4]uint32{uint32(b.progFD), uint32(cgroup), unix.BPF_CGROUP_INET_SOCK_CREATE, 0}
 	fd, err := bpfCall(unix.BPF_LINK_CREATE, &a)
 	if err != nil {
@@ -221,7 +221,7 @@ func (b *guestBPF) attach(cgroup int, ino uint64) error {
 	return nil
 }
 
-func (b guestBPF) linkIdentity(fd int, ino uint64) (uint32, error) {
+func (b socketClassifier) linkIdentity(fd int, ino uint64) (uint32, error) {
 	info := struct {
 		typ, id, prog, pad uint32
 		cgroup             uint64
@@ -237,7 +237,7 @@ func (b guestBPF) linkIdentity(fd int, ino uint64) (uint32, error) {
 	return info.id, nil
 }
 
-func (b guestBPF) verifyPins(ino uint64) error {
+func (b socketClassifier) verifyPins(ino uint64) error {
 	if b.linkPinned {
 		fd, err := bpfObject(unix.BPF_OBJ_GET, linkPin, 0)
 		if err != nil {
@@ -264,7 +264,7 @@ func (b guestBPF) verifyPins(ino uint64) error {
 	return nil
 }
 
-func (b guestBPF) verify(cgroup int, ino uint64, mark uint32) error {
+func (b socketClassifier) verify(cgroup int, ino uint64, mark uint32) error {
 	if !b.linkPinned || !b.mapPinned {
 		return fmt.Errorf("classifier not fully pinned")
 	}
@@ -282,7 +282,7 @@ func (b guestBPF) verify(cgroup int, ino uint64, mark uint32) error {
 	return querySocketHook(cgroup, b.ProgID)
 }
 
-func (b *guestBPF) unpin(ino uint64) error {
+func (b *socketClassifier) unpin(ino uint64) error {
 	if err := b.verifyPins(ino); err != nil {
 		return err
 	}
