@@ -24,7 +24,7 @@ if [ ! -x "$bin" ] || [ ! -x /usr/bin/sudo ]; then
     echo "smoke requires the staged Byway binary and /usr/bin/sudo" >&2
     exit 2
 fi
-for tool in awk cat chmod chown cp find grep id mkdir mktemp mv paste rm runuser sed sleep sort tr wc; do
+for tool in awk cat chmod chown cmp cp find grep id mkdir mktemp mv paste rm runuser sed sleep sort tr wc; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "smoke requires $tool" >&2
         exit 2
@@ -85,6 +85,7 @@ mkdir -m 0700 "$work/user" "$work/root"
 chown "$uid:$gid" "$work/user"
 payload=$work/payload
 invalid=$work/bad-exec
+streams=$work/streams
 canary='spaces ; $(not executed) *'
 cat >"$payload" <<'EOF'
 #!/bin/sh
@@ -106,9 +107,18 @@ shift
     cat "/proc/$$/cgroup"
 } >"$destination.tmp"
 mv -- "$destination.tmp" "$destination"
+printf 'payload-output\n'
+printf 'payload-diagnostic\n' >&2
+EOF
+cat >"$streams" <<'EOF'
+#!/bin/sh
+set -eu
+cat
+printf 'stream-diagnostic\n' >&2
+exit 37
 EOF
 printf 'not an executable\n' >"$invalid"
-chmod 0755 "$payload" "$invalid"
+chmod 0755 "$payload" "$invalid" "$streams"
 cat >"$work/config.toml" <<EOF
 [protected]
 account = "$account"
@@ -117,8 +127,24 @@ account = "$account"
 argv = ["$payload", "$work/user/configured", "$canary", ""]
 policy = "host"
 
+[protected.apps.detached]
+argv = ["$payload", "$work/user/detached", "$canary", ""]
+policy = "host"
+
 [protected.apps.invalid]
 argv = ["$invalid"]
+policy = "host"
+
+[protected.apps.streams]
+argv = ["$streams"]
+policy = "host"
+
+[protected.apps.signaled]
+argv = ["/bin/sh", "-c", "kill -TERM \$\$"]
+policy = "host"
+
+[protected.apps.lookup]
+program = "$payload"
 policy = "host"
 EOF
 chmod 0644 "$work/config.toml"
@@ -172,33 +198,105 @@ verify() {
     grep -Ex '0::/byway-personal/[0-9a-f]{32}' "$file" >/dev/null
     sed -n 's/^0:://p' "$file" >>"$work/observed-groups"
 }
+# A configured program receives the caller's arguments literally. The empty
+# argument, "--", a trailing "--detach", and a flag are preserved exactly.
+verify_lookup() {
+    file=$1
+    i=0
+    while [ ! -f "$file" ]; do
+        i=$((i + 1))
+        [ "$i" -lt 100 ]
+        sleep .1
+    done
+    grep -Fx "arg=<$canary>" "$file"
+    grep -Fx 'arg=<>' "$file"
+    grep -Fx 'arg=<-->' "$file"
+    grep -Fx 'arg=<--detach>' "$file"
+    grep -Fx 'arg=<--flag=1>' "$file"
+    [ "$(grep -c '^arg=' "$file")" -eq 5 ]
+    grep -Fx "uid=$uid" "$file"
+    grep -Fx "gid=$gid" "$file"
+    grep -Ex '0::/byway-personal/[0-9a-f]{32}' "$file" >/dev/null
+}
 
-BYWAY_SMOKE_LEAK=caller as_user record
+BYWAY_SMOKE_LEAK=caller as_user record </dev/null >"$work/configured.out" 2>"$work/configured.err"
 verify "$work/user/configured" "$uid" "$gid" "$groups"
+printf 'payload-output\n' | cmp -s - "$work/configured.out"
+printf 'payload-diagnostic\n' | cmp -s - "$work/configured.err"
+
+# Pipe-sized buffering must not truncate input or either output. cat
+# requires EOF to finish, and its final status is the payload's 37.
+awk 'BEGIN { for (i=0; i<12000; i++) print "foreground pipe input" }' >"$work/stream.input"
+stream_rc=0
+as_user streams <"$work/stream.input" >"$work/stream.out" 2>"$work/stream.err" || stream_rc=$?
+[ "$stream_rc" -eq 37 ]
+cmp -s "$work/stream.input" "$work/stream.out"
+printf 'stream-diagnostic\n' | cmp -s - "$work/stream.err"
+signal_rc=0
+as_user signaled </dev/null >"$work/signaled.out" 2>"$work/signaled.err" || signal_rc=$?
+[ "$signal_rc" -eq 143 ]
+[ ! -s "$work/signaled.out" ] && [ ! -s "$work/signaled.err" ]
+echo "foreground streams, EOF, exit 37 and signal exit 143 verified"
+
+# --detach retains the previous non-root start-and-return behavior.
+BYWAY_SMOKE_LEAK=caller as_user --detach detached >"$work/detached.out" 2>"$work/detached.err"
+verify "$work/user/detached" "$uid" "$gid" "$groups"
+grep -q '^released' "$work/detached.out"
+! grep -q '^payload-output$' "$work/detached.out"
+[ ! -s "$work/detached.err" ]
+
+# A configured program forwards a literal invocation tail; only the leading
+# --detach is Byway's. The fixed argv grant still refuses any tail.
+BYWAY_SMOKE_LEAK=caller as_user lookup "$work/user/lookup" "$canary" "" "--" "--detach" "--flag=1" \
+    >"$work/lookup.out" 2>"$work/lookup.err"
+verify_lookup "$work/user/lookup"
+printf 'payload-output\n' | cmp -s - "$work/lookup.out"
+printf 'payload-diagnostic\n' | cmp -s - "$work/lookup.err"
+BYWAY_SMOKE_LEAK=caller as_user --detach lookup "$work/user/lookup-detached" "$canary" "" "--" "--detach" "--flag=1" \
+    >"$work/lookup-detached.out" 2>"$work/lookup-detached.err"
+verify_lookup "$work/user/lookup-detached"
+grep -q '^released' "$work/lookup-detached.out"
+! grep -q '^payload-output$' "$work/lookup-detached.out"
+[ ! -s "$work/lookup-detached.err" ]
+
 expect_failure configured_override as_user record ignored
 expect_failure missing_configured as_user unknown-app
 expect_failure explicit_direct as_user --policy direct "$payload"
+grep -q 'direct policy unavailable' "$work/explicit_direct.log"
+expect_failure root_direct "$bin" --policy direct "$payload"
+grep -q 'direct policy unavailable' "$work/root_direct.log"
+expect_failure unknown_policy as_user --policy unknown "$payload"
+grep -q 'unknown personal launch policy' "$work/unknown_policy.log"
+expect_failure live_switch "$bin" --switch host record
+grep -q 'live switch unavailable' "$work/live_switch.log"
+sed 's/policy = "host"/policy = "direct"/' "$work/config.toml" >"$work/direct-disabled.toml"
+expect_failure configured_direct "$bin" --config "$work/direct-disabled.toml"
+grep -q 'direct policy unavailable' "$work/configured_direct.log"
 expect_failure relative_slash as_user --policy host ./payload
 expect_failure invalid_ticket_spelling "$bin" --personal-approve fake-token
 expect_failure configured_bad_exec as_user invalid
 grep -q 'exec-failed' "$work/configured_bad_exec.log"
 
 # This route goes through the real fixed sudo approval-only entrypoint.
-BYWAY_SMOKE_LEAK=caller as_user --policy host "$payload" "$work/user/approved" "$canary" ""
+BYWAY_SMOKE_LEAK=caller as_user --policy host "$payload" "$work/user/approved" "$canary" "" \
+    >"$work/approved.out" 2>"$work/approved.err"
 verify "$work/user/approved" "$uid" "$gid" "$groups"
+printf 'payload-output\n' | cmp -s - "$work/approved.out"
+grep -Fx 'payload-diagnostic' "$work/approved.err"
 
 # Already-root is the same explicit root authority as sudo byway --policy.
 SUDO_UID="$uid" BYWAY_SMOKE_LEAK=caller "$bin" --policy host \
     "$payload" "$work/root/explicit" "$canary" "" 2>"$work/explicit.log"
 grep -q 'warning: launching as root' "$work/explicit.log"
 verify "$work/root/explicit" 0 0 0
-[ "$(sort -u "$work/observed-groups" | wc -l)" -eq 3 ]
+[ "$(sort -u "$work/observed-groups" | wc -l)" -eq 4 ]
 
 cp "$payload" "$work/user/untrusted"
 expect_failure root_untrusted "$bin" --policy host "$work/user/untrusted"
 
-# Payloads are detached; wait for removal of only their empty cgroup
-# directories rather than killing or migrating anything during the check.
+# Foreground and detached payloads alike are reaped without signaling; wait
+# for removal of only their empty cgroup directories rather than killing or
+# migrating anything during the check.
 i=0
 while find "$cg" -mindepth 1 -maxdepth 1 -type d | grep -q .; do
     i=$((i + 1))

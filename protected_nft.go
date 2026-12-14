@@ -109,9 +109,11 @@ func protectedNFTChain(p *m1NFT, chain string) error {
 	}
 	const get = unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_GETRULE
 	var got [][]byte
+	family := byte(p.table.Family)
 	err = protectedExchange(unix.NETLINK_NETFILTER, get, unix.NLM_F_DUMP,
-		append([]byte{unix.NFPROTO_IPV4, 0, 0, 0}, key...), func(buf []byte, port uint32) (bool, error) {
-			rows, done, err := protectedNFTFrame(buf, port)
+		append([]byte{family, 0, 0, 0}, key...), func(buf []byte, port uint32) (bool, error) {
+			const reply = unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_NEWRULE
+			rows, done, err := protectedMultipart(buf, reply, unix.NLM_F_MULTI|unix.NLM_F_APPEND, family, 4, port, "nft GETRULE")
 			got = append(got, rows...)
 			return done, err
 		})
@@ -140,7 +142,7 @@ func protectedNFTChain(p *m1NFT, chain string) error {
 		if list == nil {
 			list = a[unix.NFTA_RULE_EXPRESSIONS]
 		}
-		if err := protectedNFTExpressions(list, want[i]); err != nil {
+		if err := protectedNFTExpressionsFamily(family, list, want[i]); err != nil {
 			return fmt.Errorf("rule %d: %w", i+1, err)
 		}
 	}
@@ -148,6 +150,10 @@ func protectedNFTChain(p *m1NFT, chain string) error {
 }
 
 func protectedNFTExpressions(raw []byte, want []expr.Any) error {
+	return protectedNFTExpressionsFamily(unix.NFPROTO_IPV4, raw, want)
+}
+
+func protectedNFTExpressionsFamily(family byte, raw []byte, want []expr.Any) error {
 	list, err := nl.NewAttributeDecoder(raw)
 	if err != nil {
 		return err
@@ -161,7 +167,7 @@ func protectedNFTExpressions(raw []byte, want []expr.Any) error {
 		if err != nil {
 			return err
 		}
-		wire, err := expr.Marshal(unix.NFPROTO_IPV4, want[i])
+		wire, err := expr.Marshal(family, want[i])
 		if err != nil {
 			return err
 		}
@@ -176,8 +182,18 @@ func protectedNFTExpressions(raw []byte, want []expr.Any) error {
 		if data == nil {
 			data = at[unix.NFTA_EXPR_DATA]
 		}
+		if _, ok := want[i].(*expr.Rt); ok {
+			// nftables v0.3.0 has no Rt unmarshaller.
+			actual, err := protectedAttributes(data)
+			expectedData, expectedErr := protectedAttributes(expected[unix.NFTA_EXPR_DATA|unix.NLA_F_NESTED])
+			if err != nil || expectedErr != nil || len(expectedData) != 2 || !reflect.DeepEqual(actual, expectedData) {
+				return fmt.Errorf("unexpected route expression at index %d", i)
+			}
+			i++
+			continue
+		}
 		got := reflect.New(reflect.TypeOf(want[i]).Elem()).Interface().(expr.Any)
-		if err := expr.Unmarshal(unix.NFPROTO_IPV4, data, got); err != nil {
+		if err := expr.Unmarshal(family, data, got); err != nil {
 			return err
 		}
 		w := want[i]

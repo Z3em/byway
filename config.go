@@ -24,16 +24,26 @@ type Config struct {
 // ProtectedConfig selects either the fixed offline direct preset or the
 // personal host launch profile, exclusively and at startup only.
 type ProtectedConfig struct {
-	UID     uint32                 `toml:"uid"`
-	GID     uint32                 `toml:"gid"`
-	Preset  string                 `toml:"preset"`
-	Account string                 `toml:"account"`
-	Apps    map[string]PersonalApp `toml:"apps"`
+	UID           uint32                 `toml:"uid"`
+	GID           uint32                 `toml:"gid"`
+	Preset        string                 `toml:"preset"`
+	Account       string                 `toml:"account"`
+	Apps          map[string]PersonalApp `toml:"apps"`
+	DirectFixture bool                   `toml:"direct_fixture"`
+	Direct        *PersonalDirectConfig  `toml:"direct"`
+}
+
+type PersonalDirectConfig struct {
+	Version         int    `toml:"version"`
+	Interface       string `toml:"interface"`
+	Gateway         string `toml:"gateway"`
+	DedicatedSource string `toml:"dedicated_source"`
 }
 
 type PersonalApp struct {
-	Argv   []string `toml:"argv"`
-	Policy string   `toml:"policy"`
+	Argv    []string `toml:"argv"`
+	Program string   `toml:"program"`
+	Policy  string   `toml:"policy"`
 }
 
 // Duration wraps time.Duration for TOML unmarshaling.
@@ -73,10 +83,18 @@ func decodeConfig(r io.Reader) (*Config, error) {
 		if keys := md.Undecoded(); len(keys) != 0 {
 			return nil, fmt.Errorf("unknown protected configuration keys: %v", keys)
 		}
-		if md.IsDefined("protected", "account") || md.IsDefined("protected", "apps") {
+		if md.IsDefined("protected", "account") || md.IsDefined("protected", "apps") || md.IsDefined("protected", "direct_fixture") || md.IsDefined("protected", "direct") {
+			if md.IsDefined("protected", "direct_fixture") && md.IsDefined("protected", "direct") {
+				return nil, fmt.Errorf("direct profile and historical fixture are mutually exclusive")
+			}
 			for _, key := range []string{"uid", "gid", "preset"} {
 				if md.IsDefined("protected", key) {
 					return nil, fmt.Errorf("personal protected mode cannot include offline %s", key)
+				}
+			}
+			for key, app := range cfg.Protected.Apps {
+				if md.IsDefined("protected", "apps", key, "program") && app.Program == "" {
+					return nil, fmt.Errorf("personal app %q requires a nonempty program path", key)
 				}
 			}
 			if err := cfg.Protected.validatePersonal(); err != nil {

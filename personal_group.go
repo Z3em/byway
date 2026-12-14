@@ -22,9 +22,10 @@ type personalGroups struct {
 }
 
 type personalGroup struct {
-	name string
-	fd   int
-	busy bool // protected by personalGroups.mu
+	name   string
+	fd     int
+	busy   bool // protected by personalGroups.mu
+	retain bool // a persistent classifier refers to this exact group
 }
 
 var errPersonalGroupIntegrity = errors.New("owned cgroup integrity lost")
@@ -179,6 +180,16 @@ func (g *personalGroups) idle(p *personalGroup) {
 	p.busy = false
 }
 
+func (p *personalGroup) cleanupVeto(stopping bool) (bool, error) {
+	if p.retain {
+		if stopping {
+			return true, fmt.Errorf("retaining classifier-owned cgroup %s: socket quiescence not established", p.name)
+		}
+		return true, nil
+	}
+	return p.busy, nil
+}
+
 func (g *personalGroups) sweep(stopping bool) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -187,7 +198,8 @@ func (g *personalGroups) sweep(stopping bool) error {
 		return err
 	}
 	for name, p := range g.owned {
-		if p.busy {
+		if veto, err := p.cleanupVeto(stopping); veto {
+			result = errors.Join(result, err)
 			continue
 		}
 		if err := personalSameAt(g.base, p.name, p.fd); err != nil {
@@ -224,13 +236,44 @@ func (g *personalGroups) close() error {
 
 func (p *personalGroup) procRecord() string { return "0::/" + personalGroupBase + "/" + p.name + "\n" }
 
+// On hybrid systems proc also lists legacy hierarchies. Only the single
+// unified record proves placement in our verified cgroup v2 mount.
+func personalPlacementMatches(record, expected string) bool {
+	if !strings.HasPrefix(expected, "0::/") || !strings.HasSuffix(record, "\n") {
+		return false
+	}
+	found := false
+	for _, line := range strings.Split(strings.TrimSuffix(record, "\n"), "\n") {
+		fields := strings.SplitN(line, ":", 3)
+		if len(fields) != 3 || !strings.HasPrefix(fields[2], "/") {
+			return false
+		}
+		hierarchy, err := strconv.ParseUint(fields[0], 10, 32)
+		if err != nil {
+			return false
+		}
+		if hierarchy == 0 {
+			if found || line+"\n" != expected {
+				return false
+			}
+			found = true
+		} else if fields[1] == "" {
+			return false
+		}
+	}
+	return found
+}
+
 func checkPersonalPlacement(pid int, pidfd int, expected string) error {
 	if err := v10CheckPidfd(pidfd); err != nil {
 		return err
 	}
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cgroup")
-	if err != nil || string(b) != expected {
-		return fmt.Errorf("initial cgroup placement not verified: %v", err)
+	if err != nil {
+		return fmt.Errorf("reading initial cgroup placement: %w", err)
+	}
+	if !personalPlacementMatches(string(b), expected) {
+		return errors.New("initial unified cgroup placement not verified")
 	}
 	// A numeric path is only read while bracketed by the spawn pidfd, never
 	// used for authority if the exact child has exited or for signaling.

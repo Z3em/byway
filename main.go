@@ -17,6 +17,10 @@ func main() {
 			if child {
 				os.Exit(125)
 			}
+			var exit personalExit
+			if errors.As(err, &exit) {
+				os.Exit(int(exit))
+			}
 			slog.Error("byway", "err", err)
 			os.Exit(1)
 		}
@@ -59,7 +63,7 @@ func personalInvocation(args []string) (run func([]string) error, operands []str
 	case personalChildArg:
 		return personalChildMain, args[1:], true
 	default:
-		if args[0] == "--policy" || args[0] == "--user" || personalKey.MatchString(args[0]) {
+		if args[0] == "--policy" || args[0] == "--switch" || args[0] == "--user" || args[0] == "--detach" || personalKey.MatchString(args[0]) {
 			return runPersonalCLI, args, false
 		}
 		return nil, nil, false

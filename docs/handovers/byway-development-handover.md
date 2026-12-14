@@ -11,8 +11,14 @@ fixture, and which are still design work.
 passed the reusable smoke script in a disposable guest. The normal
 daemon verified initial placement for a configured no-sudo launch,
 an implicit sudo approval that left the app unprivileged, and an
-explicit root launch. Protected `direct` and live reassignment are
-not yet implemented in the personal CLI.
+explicit root launch. The [strict shared-IP `direct` build](../personal-direct-v5.md)
+passed the offline wire smoke but refuses the desktop firewall.
+The [best-effort shared-IP MVP build](../personal-direct-v6.md) is separate
+from that verified checkpoint. Live reassignment remains unimplemented.
+
+For the desktop findings and the decision about whether to continue
+here or start a clean fork, see the
+[personal MVP architecture review](personal-mvp-architecture-review-v1.md).
 
 **Last verified routed checkpoint:** The [v11 offline daemon shortcut](../offline-daemon-shortcut-v11.md)
 passed one ordinary and one protected download through the normal Byway

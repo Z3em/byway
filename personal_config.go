@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -17,9 +19,10 @@ import (
 )
 
 const (
-	personalMaxRecord = 16384
-	personalMaxArgv   = 64
-	personalPath      = "/usr/bin:/bin"
+	personalMaxRecord   = 16384
+	personalMaxArgv     = 64
+	personalMaxArgBytes = 6000
+	personalPath        = "/usr/bin:/bin"
 )
 
 var personalKey = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}$`)
@@ -33,22 +36,151 @@ func personalArgv(argv []string, absolute bool) bool {
 	size := 0
 	for _, s := range argv {
 		size += len(s)
-		if size > 6000 || strings.ContainsRune(s, 0) || !utf8.ValidString(s) {
+		if size > personalMaxArgBytes || strings.ContainsRune(s, 0) || !utf8.ValidString(s) {
 			return false
 		}
 	}
 	wire, err := json.Marshal(argv)
-	return err == nil && len(wire) <= personalMaxRecord-6000
+	return err == nil && len(wire) <= personalMaxRecord-personalMaxArgBytes
+}
+
+// personalTailArgs reports whether caller-supplied invocation arguments for a
+// configured program are bounded literal UTF-8 strings safe to JSON-encode
+// without alteration. The program itself occupies argv[0], so the tail is
+// argv[1:]. The daemon re-validates the full argv on the wire; this only
+// rejects inputs that would otherwise be rewritten during encoding.
+func personalTailArgs(tail []string) bool {
+	if len(tail)+1 > personalMaxArgv {
+		return false
+	}
+	size := 0
+	for _, s := range tail {
+		size += len(s)
+		if size > personalMaxArgBytes || strings.ContainsRune(s, 0) || !utf8.ValidString(s) {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *ProtectedConfig) validatePersonal() error {
+	if p.DirectFixture && newPersonalDirectFixture == nil {
+		return errPersonalDirectUnavailable
+	}
 	if !personalKey.MatchString(p.Account) || len(p.Apps) == 0 || len(p.Apps) > 128 {
 		return fmt.Errorf("personal protected mode requires one account and 1–128 configured apps")
 	}
-	for k, app := range p.Apps {
-		if !personalKey.MatchString(k) || app.Policy != "host" || !personalArgv(app.Argv, true) {
-			return fmt.Errorf("personal app %q requires a valid key, bounded absolute argv and policy=\"host\"", k)
+	if p.Direct != nil {
+		if err := p.Direct.validate(); err != nil {
+			return err
 		}
+	}
+	hasDirect := false
+	for k, app := range p.Apps {
+		if !personalKey.MatchString(k) {
+			return fmt.Errorf("personal app %q requires a valid key", k)
+		}
+		switch {
+		case app.Program != "":
+			if app.Argv != nil {
+				return fmt.Errorf("personal app %q: program and argv are mutually exclusive", k)
+			}
+			if err := validatePersonalProgram(app.Program); err != nil {
+				return fmt.Errorf("personal app %q: %w", k, err)
+			}
+		case personalArgv(app.Argv, true):
+		default:
+			return fmt.Errorf("personal app %q requires a valid fixed argv or an absolute program", k)
+		}
+		hasDirect = hasDirect || app.Policy == "direct"
+		if err := checkPersonalLaunchPolicy(app.Policy); err != nil && !((p.DirectFixture || p.Direct != nil) && app.Policy == "direct") {
+			return fmt.Errorf("personal app %q: %w", k, err)
+		}
+	}
+	if p.Direct != nil && !hasDirect {
+		return fmt.Errorf("direct profile requires at least one configured direct app")
+	}
+	return nil
+}
+
+// validatePersonalProgram verifies that a configured program is a canonical,
+// admin-controlled executable reached only through admin-controlled parents.
+// It reuses the root path chain applied at launch, but does not pin an inode;
+// the launch-time resolution re-verifies the exact path it execs.
+func validatePersonalProgram(program string) error {
+	if !filepath.IsAbs(program) {
+		return errors.New("program must be an absolute path")
+	}
+	if filepath.Clean(program) != program {
+		return errors.New("program path must be canonical before resolving symlinks")
+	}
+	if _, err := personalRootTarget(program, 0); err != nil {
+		return fmt.Errorf("program is not an admin-controlled executable: %w", err)
+	}
+	return nil
+}
+
+func directIPv4(text string) (netip.Addr, bool) {
+	ip, err := netip.ParseAddr(text)
+	return ip, err == nil && ip.Is4() && ip.IsGlobalUnicast() && ip.As4()[0] != 0 && ip.As4()[0] < 240
+}
+
+func (p PersonalDirectConfig) validate() error {
+	switch p.Version {
+	case 1:
+		// Explicit pins: the administrator names the uplink, the on-link
+		// gateway, and the provisioned dedicated source. This is unchanged.
+	case 2:
+		// Discovery: gateway and dedicated_source become optional pins. The
+		// uplink name still must be able to carry the IFA_LABEL marker that
+		// designates the dedicated source.
+	case 3:
+		// Shared-IP discovery: the interface name only. The single ordinary
+		// primary IPv4 and its existing on-link default gateway are
+		// discovered and pinned; there is no dedicated /32, label, or pin.
+	case 4:
+		// Best-effort shared-IP: the same interface-only discovery and
+		// pinned source/gateway as v3, but with relaxed firewall admission.
+		// Launch authorization, placement, and the useful guards are
+		// unchanged; only the blanket foreign-firewall rejection is relaxed.
+	default:
+		return fmt.Errorf("unsupported personal direct profile version %d (want 1, 2, 3, or 4)", p.Version)
+	}
+	if !personalKey.MatchString(p.Interface) || len(p.Interface) >= unix.IFNAMSIZ || p.Interface == "lo" {
+		return fmt.Errorf("direct profile requires an explicit uplink interface name")
+	}
+	if p.Version == 1 {
+		src, srcOK := directIPv4(p.DedicatedSource)
+		gw, gwOK := directIPv4(p.Gateway)
+		if !srcOK || !gwOK || src == gw {
+			return fmt.Errorf("direct profile requires distinct unicast IPv4 gateway and dedicated_source")
+		}
+		return nil
+	}
+	if p.Version == 3 || p.Version == 4 {
+		if p.Gateway != "" || p.DedicatedSource != "" {
+			return fmt.Errorf("direct profile v%d is shared-IP and takes only an interface (gateway and dedicated_source are discovered)", p.Version)
+		}
+		return nil
+	}
+	if err := directSourceLabelOK(p.Interface); err != nil {
+		return err
+	}
+	var gw, src netip.Addr
+	if p.Gateway != "" {
+		var ok bool
+		if gw, ok = directIPv4(p.Gateway); !ok {
+			return fmt.Errorf("direct profile v2 gateway pin must be a unicast IPv4 address")
+		}
+	}
+	if p.DedicatedSource != "" {
+		var ok bool
+		if src, ok = directIPv4(p.DedicatedSource); !ok {
+			return fmt.Errorf("direct profile v2 dedicated_source pin must be a unicast IPv4 address")
+		}
+	}
+	if p.Gateway != "" && p.DedicatedSource != "" && gw == src {
+		return fmt.Errorf("direct profile requires distinct unicast IPv4 gateway and dedicated_source")
 	}
 	return nil
 }

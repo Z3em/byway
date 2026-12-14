@@ -40,13 +40,17 @@ func protectedBPF(cmd uintptr, attr unsafe.Pointer, size uintptr) (int, error) {
 }
 
 func protectedHookCheck(group *os.File, want uint32) error {
+	return protectedCgroupHookCheck(group, protectedSockCreate, want)
+}
+
+func protectedCgroupHookCheck(group *os.File, attach, want uint32) error {
 	var ids [2]uint32 // a second hook is always a conflict
 	var pin runtime.Pinner
 	pin.Pin(&ids)
 	defer pin.Unpin()
 	var attr [152]byte // includes the query revision tail
 	protectedOrder.PutUint32(attr[0:], uint32(group.Fd()))
-	protectedOrder.PutUint32(attr[4:], protectedSockCreate)
+	protectedOrder.PutUint32(attr[4:], attach)
 	protectedOrder.PutUint32(attr[8:], unix.BPF_F_QUERY_EFFECTIVE)
 	protectedOrder.PutUint64(attr[16:], uint64(uintptr(unsafe.Pointer(&ids[0]))))
 	protectedOrder.PutUint32(attr[24:], uint32(len(ids)))
@@ -57,21 +61,25 @@ func protectedHookCheck(group *os.File, want uint32) error {
 	if want == 0 && n == 0 || want != 0 && n == 1 && ids[0] == want {
 		return nil
 	}
-	return fmt.Errorf("unexpected effective cgroup sock-create program (count=%d)", n)
+	return fmt.Errorf("unexpected effective cgroup hook %d (count=%d)", attach, n)
 }
 
 func protectedHookOpen(group *os.File) (_ *os.File, id uint32, err error) {
+	return protectedHookLoad(group, protectedProgram[:])
+}
+
+func protectedHookLoad(group *os.File, program []protectedInsn) (_ *os.File, id uint32, err error) {
 	if runtime.GOARCH != "amd64" {
 		return nil, 0, fmt.Errorf("protected BPF encoding requires amd64")
 	}
 	if err := protectedHookCheck(group, 0); err != nil {
 		return nil, 0, err
 	}
-	code := protectedProgram
+	code := append([]protectedInsn(nil), program...)
 	license := [...]byte{'G', 'P', 'L', 0}
 	log := make([]byte, 4096)
 	var pin runtime.Pinner
-	pin.Pin(&code)
+	pin.Pin(&code[0])
 	pin.Pin(&license)
 	pin.Pin(&log[0])
 	defer pin.Unpin()

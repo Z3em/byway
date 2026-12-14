@@ -1,14 +1,24 @@
 # Personal CLI MVP
 
 **Status:** the `host` launch slice passed its disposable-guest smoke
-test. `direct` and live reassignment are not implemented in the
-personal CLI. The [v11 offline shortcut](offline-daemon-shortcut-v11.md)
+test. The normal binary also passed the
+[configured IPv4 `direct` launch smoke](personal-direct-v2.md).
+The [shared-IP build](personal-direct-v5.md) also passed the disposable
+wire smoke. The [best-effort MVP build](personal-direct-v6.md) is separate
+from that verified checkpoint. Desktop direct and live reassignment remain
+unverified.
+The [v11 offline shortcut](offline-daemon-shortcut-v11.md)
 remains separate evidence for the fixed IPv4/TCP download.
 
 The goal is a tool usable on one supported desktop, not a public release.
-The first slice is `host` launch through the normal CLI and daemon.
-`direct` and live reassignment follow. Protected mode is startup-only,
+`host` and opt-in configured IPv4 `direct` launch use the same normal
+CLI and daemon. Live reassignment follows. Protected mode is startup-only,
 off when `[protected]` is absent, and mutually exclusive with legacy/M1.
+
+The launch contract below records v1's detached behavior. See the
+[foreground v2 contract](personal-cli-foreground-v2.md) for the next
+normal-build launch behavior. Routing and authorization requirements
+remain in force.
 
 ## CLI contract
 
@@ -21,11 +31,17 @@ off when `[protected]` is absent, and mutually exclusive with legacy/M1.
 
 `--policy` and `--switch` cannot be combined. `host` means the ambient
 host policy without a Byway `direct` override, not necessarily a VPN.
-`direct` must refuse without a verified route; an omitted family does
-not authorize ambient fallback. A launch with missing authorization or
+Strict `direct` profiles refuse without a verified route and do not
+authorize ambient fallback. The best-effort shared-IP MVP relaxes the
+packet-path guarantee only, as described in
+[v6](personal-direct-v6.md). A launch with missing authorization or
 unverified placement must not fall back to ordinary execution.
 
-Administrator-owned config for the `host` slice:
+Start with [`example.personal.toml`](../example.personal.toml) for a
+host-only launch check. Use an administrator-owned copy, outside the
+user-writable checkout, and set `account` to your desktop login.
+
+Example administrator-owned config:
 
 ```toml
 [protected]

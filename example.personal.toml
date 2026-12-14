@@ -1,0 +1,23 @@
+# Personal mode: copy this to an administrator-owned location before use.
+[protected]
+account = "YOUR_LOGIN" # Replace with the output of id -un from your desktop session.
+
+# Checks daemon connectivity and launch without sending network traffic.
+[protected.apps.host-check]
+argv = ["/usr/bin/true"]
+policy = "host"
+
+# Optional IPv4 direct profile. Leave commented until a separate,
+# network-authorized /32 noprefixroute source is provisioned. Do not
+# substitute your existing ordinary Wi-Fi address for dedicated_source.
+#
+# [protected.direct]
+# version = 1
+# interface = "wlan0"
+# gateway = "192.0.2.1"
+# dedicated_source = "192.0.2.20"
+#
+# [protected.apps.direct-curl]
+# argv = ["/usr/bin/curl", "-4", "--noproxy", "*", "--fail", "--max-time", "10",
+#         "--output", "/home/YOUR_LOGIN/byway-direct-ip.txt", "https://ip.me"]
+# policy = "direct"

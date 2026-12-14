@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"time"
 
@@ -112,38 +113,88 @@ func requestPersonalApproval(ctx context.Context, ticket string) error {
 	return cmd.Run()
 }
 
-func runPersonalCLI(args []string) error {
-	var request []string
-	path := personalUserSock
-	root := os.Getuid() == 0 && os.Geteuid() == 0
+// personalCLIRequest builds the wire request for a normal CLI invocation from
+// the caller's arguments without dialing. It is pure apart from reading the
+// process identity via root, which selects the admin authority channel for a
+// root-invoked --policy launch. It returns the request fields, the target
+// socket path, and whether the launch runs in the attached foreground form.
+func personalCLIRequest(args []string, root bool) (request []string, path string, foreground bool, err error) {
+	path = personalUserSock
+	detached := len(args) > 0 && args[0] == "--detach"
+	if detached {
+		args = args[1:]
+	}
+	foreground = !root && !detached
 	switch {
+	case len(args) >= 1 && args[0] == "--switch":
+		return nil, "", false, errPersonalSwitchUnavailable
 	case len(args) >= 1 && args[0] == "--policy":
-		if len(args) < 3 || args[1] != "host" || !personalArgv(args[2:], false) {
-			return errors.New("usage: byway --policy host PROGRAM [ARG ...]")
+		if len(args) < 3 || !personalArgv(args[2:], false) {
+			return nil, "", false, errors.New("usage: byway --policy host PROGRAM [ARG ...]")
+		}
+		if err := checkPersonalLaunchPolicy(args[1]); err != nil {
+			return nil, "", false, err
 		}
 		op := personalPending
 		if root {
-			fmt.Fprintln(os.Stderr, "warning: launching as root; only initial cgroup placement is verified; root can change routing afterward")
 			op, path = personalRoot, personalRootSock
 		}
-		request = append([]string{op, "host"}, args[2:]...)
-	case len(args) == 1 && personalKey.MatchString(args[0]) && !root:
-		request = []string{personalConfigured, args[0]}
+		return append([]string{op, "host"}, args[2:]...), path, foreground, nil
+	case len(args) >= 1 && personalKey.MatchString(args[0]) && !root:
+		if !personalTailArgs(args[1:]) {
+			return nil, "", false, errors.New("usage: byway APP [ARG ...] with bounded literal UTF-8 arguments")
+		}
+		return append([]string{personalConfigured, args[0]}, args[1:]...), path, foreground, nil
 	default:
-		return errors.New("usage: byway APP or byway --policy host PROGRAM [ARG ...]")
+		return nil, "", false, errors.New("usage: byway APP [ARG ...] or byway --policy host PROGRAM [ARG ...]")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), personalBudget)
+}
+
+func runPersonalCLI(args []string) (result error) {
+	root := os.Getuid() == 0 && os.Geteuid() == 0
+	request, path, foreground, err := personalCLIRequest(args, root)
+	if err != nil {
+		return err
+	}
+	if root && request[0] == personalRoot {
+		fmt.Fprintln(os.Stderr, "warning: launching as root; only initial cgroup placement is verified; root can change routing afterward")
+	}
+	lifetime := context.Background()
+	if foreground {
+		var stop context.CancelFunc
+		lifetime, stop = signal.NotifyContext(lifetime, os.Interrupt)
+		defer stop()
+		defer func() {
+			if lifetime.Err() != nil {
+				result = personalExit(130)
+			}
+		}()
+	}
+	ctx, cancel := context.WithTimeout(lifetime, personalBudget)
 	defer cancel()
 	conn, err := dialPersonal(ctx, path)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	stopClose := context.AfterFunc(lifetime, func() { _ = conn.Close() })
+	defer stopClose()
+	pending := request[0] == personalPending
+	if foreground {
+		if pending {
+			request[0] = personalPendingForeground
+		} else {
+			request[0] = personalConfiguredForeground
+		}
+	}
 	if err := personalSend(conn, request...); err != nil {
 		return err
 	}
-	if request[0] == personalPending {
+	if pending {
 		answer, err := personalRead(conn)
+		if err == nil && len(answer) == 2 && answer[0] == "refused" {
+			return fmt.Errorf("refused before approval: %s", answer[1])
+		}
 		if err != nil || len(answer) != 2 || answer[0] != "ticket" || !personalValidTicket(answer[1]) {
 			return fmt.Errorf("request refused before approval: %v", err)
 		}
@@ -151,9 +202,20 @@ func runPersonalCLI(args []string) error {
 			return fmt.Errorf("sudo approval failed or was not confirmed; launch outcome indeterminate if approval reached daemon: %w", err)
 		}
 	}
+	if foreground {
+		return runPersonalForeground(lifetime, conn, os.Stdin, os.Stdout, os.Stderr)
+	}
 	answer, err := personalRead(conn)
 	if err != nil {
 		return fmt.Errorf("launch outcome indeterminate: %w", err)
+	}
+	if ack, noticeErr := personalDirectNoticeAck(answer, conn, os.Stderr); noticeErr != nil {
+		return noticeErr
+	} else if ack {
+		answer, err = personalRead(conn)
+		if err != nil {
+			return fmt.Errorf("launch outcome indeterminate: %w", err)
+		}
 	}
 	if len(answer) != 2 {
 		return errors.New("launch outcome indeterminate: invalid response")

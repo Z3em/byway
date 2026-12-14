@@ -11,6 +11,8 @@ Milestone guides for [M1](../m1-v1.md), [M2](../m2-v1.md), and
   original research questions and sanitized audit evidence.
 - [Development handover](byway-development-handover.md) — the main resume
   point: scope, verified evidence, and next actions.
+- [Personal MVP architecture review](personal-mvp-architecture-review-v1.md)
+  — desktop evidence, restart limits, and options for a clean fork.
 - [IPv6 mark coexistence findings](byway-ipv6-mark-coexistence-handover.md) —
   research results for the guarded IPv6 prototype.
 

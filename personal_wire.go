@@ -30,7 +30,25 @@ const (
 	personalRoot       = "root-host"
 	personalTicketSize = 32
 	personalBudget     = 45 * time.Second
+
+	// Commit-record executable resolution modes for the private gate. A
+	// configured program grant resolves through the admin-controlled chain;
+	// every other launch keeps the existing per-account resolution.
+	personalCommitArgv    = "argv"
+	personalCommitProgram = "program"
+
+	// Best-effort shared-IP (v4) pre-release handshake. The daemon sends the
+	// fixed notice on the authenticated control socket before the foreground
+	// pipe offer or release; the launcher prints the fixed warning to stderr
+	// and replies with the fixed acknowledgement before the daemon releases.
+	personalDirectNotice = "direct-notice"
+	personalDirectAck    = "direct-ack"
 )
+
+// personalDirectNoticeText is the fixed warning the launcher prints to stderr
+// on a best-effort shared-IP (v4) pre-release notice. It must not claim the
+// packet path is confirmed; release and exit status only confirm launch.
+const personalDirectNoticeText = "byway: IPv4 direct v4 is best effort; release or exit does not confirm the packet path and traffic may follow ambient routing"
 
 func personalSend(conn *net.UnixConn, fields ...string) error {
 	b, err := personalEncode(fields)
@@ -71,8 +89,13 @@ func personalRead(conn *net.UnixConn) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if flags&^unix.MSG_CMSG_CLOEXEC != 0 || n == 0 {
+	// With no ancillary buffer Linux rejects truncated ancillary data and
+	// discards its rights without installing any descriptors.
+	if flags&^unix.MSG_CMSG_CLOEXEC != 0 {
 		return nil, errors.New("empty or truncated protocol record")
+	}
+	if n == 0 {
+		return nil, io.EOF
 	}
 	return personalDecode(b[:n])
 }

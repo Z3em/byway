@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,8 @@ type personalSession struct {
 	launch    personalLaunch
 	approved  chan struct{} // closed only by atomic ticket consumption
 	attempted bool          // protected by personalAdmission.mu
+	conn      *net.UnixConn
+	exit      <-chan personalWaitStatus
 }
 
 func (s *personalSession) live() error {
@@ -253,16 +256,20 @@ func (e *personalEndpoints) close() error {
 }
 
 type personalServer struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	admission personalAdmission
-	account   personalAccount
-	apps      map[string]PersonalApp
-	groups    *personalGroups
-	null      *os.File
-	log       *slog.Logger
-	fault     chan error
-	wg        sync.WaitGroup
+	ctx              context.Context
+	cancel           context.CancelFunc
+	admission        personalAdmission
+	account          personalAccount
+	apps             map[string]PersonalApp
+	groups           *personalGroups
+	direct           personalDirectBackend
+	directMu         sync.Mutex
+	directGroup      *personalGroup // pinned for the daemon lifetime; never reassigned
+	directPrepareErr error
+	null             *os.File
+	log              *slog.Logger
+	fault            chan error
+	wg               sync.WaitGroup
 }
 
 func runPersonal(ctx context.Context, cfg *ProtectedConfig, log *slog.Logger) (err error) {
@@ -276,11 +283,30 @@ func runPersonal(ctx context.Context, cfg *ProtectedConfig, log *slog.Logger) (e
 	if err != nil {
 		return err
 	}
+	safeClose := true
+	var direct personalDirectBackend
+	if cfg.DirectFixture {
+		if newPersonalDirectFixture == nil {
+			return errPersonalDirectUnavailable
+		}
+		direct, err = newPersonalDirectFixture()
+	} else if cfg.Direct != nil {
+		direct, err = openPersonalDirect(*cfg.Direct)
+	}
+	if cfg.DirectFixture || cfg.Direct != nil {
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if safeClose {
+				err = errors.Join(err, direct.close())
+			}
+		}()
+	}
 	g, err := newPersonalGroups()
 	if err != nil {
 		return err
 	}
-	safeClose := true
 	defer func() {
 		if safeClose {
 			err = errors.Join(err, g.close())
@@ -302,7 +328,7 @@ func runPersonal(ctx context.Context, cfg *ProtectedConfig, log *slog.Logger) (e
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s := &personalServer{
-		ctx: ctx, cancel: cancel, account: a, apps: cfg.Apps, groups: g, null: null, log: log,
+		ctx: ctx, cancel: cancel, account: a, apps: cfg.Apps, groups: g, direct: direct, null: null, log: log,
 		fault:     make(chan error, 1),
 		admission: personalAdmission{ctx: ctx, tickets: make(map[string]*personalSession)},
 	}
@@ -310,14 +336,24 @@ func runPersonal(ctx context.Context, cfg *ProtectedConfig, log *slog.Logger) (e
 		s.wg.Add(1)
 		go s.accept(ep, i == 1)
 	}
-	log.Info("personal daemon ready", "policy", "host", "account", a.Name)
+	profile := "host"
+	if cfg.Direct != nil {
+		profile = fmt.Sprintf("host and IPv4 direct v%d", cfg.Direct.Version)
+	} else if direct != nil {
+		profile = "host and disposable direct fixture"
+	}
+	log.Info("personal daemon ready", "policy", profile, "account", a.Name)
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
-			if healthErr := errors.Join(e.verify(), g.sweep(false)); healthErr != nil {
+			var directErr error
+			if direct != nil {
+				directErr = direct.verify()
+			}
+			if healthErr := errors.Join(e.verify(), g.sweep(false), directErr); healthErr != nil {
 				s.fail(healthErr)
 			}
 		}
@@ -394,7 +430,10 @@ func (s *personalServer) authorize(admin bool, peer personalPeer, req []string) 
 		switch {
 		case req[0] == personalApproval && len(req) == 2 && personalValidTicket(req[1]):
 			return personalRequest{op: personalApproval, ticket: req[1]}, nil
-		case req[0] == personalRoot && len(req) >= 3 && req[1] == "host" && personalArgv(req[2:], false):
+		case req[0] == personalRoot && len(req) >= 3 && personalArgv(req[2:], false):
+			if err := checkPersonalLaunchPolicy(req[1]); err != nil {
+				return personalRequest{}, err
+			}
 			return personalRequest{op: personalRoot, launch: personalLaunch{
 				argv: slices.Clone(req[2:]), account: personalAccount{Name: "root", Home: "/root"},
 			}}, nil
@@ -405,13 +444,46 @@ func (s *personalServer) authorize(admin bool, peer personalPeer, req []string) 
 	if peer.cred.Uid == 0 || peer.cred.Uid != a.UID || peer.cred.Gid != a.GID || !slices.Equal(peer.groups, a.Groups) {
 		return personalRequest{}, denied
 	}
+	op := req[0]
+	foreground := true
+	switch op {
+	case personalConfiguredForeground:
+		op = personalConfigured
+	case personalPendingForeground:
+		op = personalPending
+	default:
+		foreground = false
+	}
 	switch {
-	case req[0] == personalConfigured && len(req) == 2 && personalKey.MatchString(req[1]):
-		if app, ok := s.apps[req[1]]; ok && app.Policy == "host" && personalArgv(app.Argv, true) {
-			return personalRequest{op: personalConfigured, launch: personalLaunch{argv: slices.Clone(app.Argv), account: a}}, nil
+	case op == personalConfigured && len(req) >= 2 && personalKey.MatchString(req[1]):
+		app, ok := s.apps[req[1]]
+		if !ok {
+			break
 		}
-	case req[0] == personalPending && len(req) >= 3 && req[1] == "host" && personalArgv(req[2:], false):
-		return personalRequest{op: personalPending, launch: personalLaunch{argv: slices.Clone(req[2:]), account: a}}, nil
+		var argv []string
+		trusted := false
+		valid := false
+		switch {
+		case app.Program != "":
+			argv = append([]string{app.Program}, req[2:]...)
+			valid = personalArgv(argv, true)
+			trusted = true
+		case len(req) == 2:
+			argv = slices.Clone(app.Argv)
+			valid = personalArgv(argv, true)
+		}
+		if !valid {
+			break
+		}
+		if err := checkPersonalLaunchPolicy(app.Policy); err != nil && !(app.Policy == "direct" && s.direct != nil) {
+			return personalRequest{}, err
+		}
+		return personalRequest{op: personalConfigured, launch: personalLaunch{argv: argv, account: a, policy: app.Policy, foreground: foreground, trusted: trusted}}, nil
+	case op == personalPending && len(req) >= 3 && personalArgv(req[2:], false):
+		if err := checkPersonalLaunchPolicy(req[1]); err != nil {
+			return personalRequest{}, err
+		}
+		return personalRequest{op: personalPending, launch: personalLaunch{argv: slices.Clone(req[2:]), account: a, foreground: foreground}}, nil
 	}
 	return personalRequest{}, denied
 }
@@ -440,7 +512,7 @@ func (s *personalServer) serve(conn *net.UnixConn, admin bool) {
 	if req.op == personalPending {
 		timeout = personalBudget
 	}
-	session := &personalSession{op: req.op, peer: peer, deadline: time.Now().Add(timeout), launch: req.launch}
+	session := &personalSession{op: req.op, peer: peer, deadline: time.Now().Add(timeout), launch: req.launch, conn: conn}
 	if err := session.live(); err != nil || s.ctx.Err() != nil {
 		return
 	}
@@ -470,9 +542,43 @@ func (s *personalServer) serve(conn *net.UnixConn, admin bool) {
 		}
 	}
 	result := s.launch(session, session.launch)
+	if result.status == "foreground-running" {
+		s.servePersonalExit(conn, session.exit)
+		return
+	}
 	_ = conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
 	if err := personalSend(conn, result.status, result.detail); err != nil && result.status != "refused" {
 		s.log.Warn("launch reply lost; requester outcome indeterminate", "daemon_status", result.status)
+	}
+}
+
+func (s *personalServer) servePersonalExit(conn *net.UnixConn, exit <-chan personalWaitStatus) {
+	if err := conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
+		return
+	}
+	if err := personalSend(conn, "foreground-running"); err != nil {
+		return
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return
+	}
+	disconnected := make(chan struct{})
+	go func() {
+		// No messages are allowed after admission. EOF (or unexpected data)
+		// frees the request slot; the independent exact reaper remains.
+		_, _ = personalRead(conn)
+		close(disconnected)
+	}()
+	select {
+	case <-s.ctx.Done():
+	case <-disconnected:
+	case status := <-exit:
+		_ = conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+		if status.err != nil {
+			_ = personalSend(conn, "indeterminate", "released, could not verify exit")
+		} else {
+			_ = personalSend(conn, "foreground-exit", strconv.Itoa(status.code))
+		}
 	}
 }
 

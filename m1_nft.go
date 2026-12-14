@@ -79,6 +79,10 @@ func m1OwnedTable(name string) (*m1NFT, error) {
 }
 
 func m1OwnedTableFor(name string, budget time.Duration) (*m1NFT, error) {
+	return m1CreateOwnedTable(name, nftables.TableFamilyIPv4, 2, budget)
+}
+
+func m1CreateOwnedTable(name string, family nftables.TableFamily, ownerFlag uint32, budget time.Duration) (*m1NFT, error) {
 	var raw *nl.Conn
 	n, err := nftables.New(nftables.AsLasting(), nftables.WithSockOptions(func(c *nl.Conn) error {
 		raw = c
@@ -94,7 +98,6 @@ func m1OwnedTableFor(name string, budget time.Duration) (*m1NFT, error) {
 	if err := raw.SetDeadline(time.Now().Add(budget)); err != nil {
 		return fail(err)
 	}
-	const ownerFlag = 2 // NFT_TABLE_F_OWNER, without NFT_TABLE_F_PERSIST
 	attrs, err := nl.MarshalAttributes([]nl.Attribute{
 		{Type: unix.NFTA_TABLE_NAME, Data: []byte(name + "\x00")},
 		{Type: unix.NFTA_TABLE_FLAGS, Data: binary.BigEndian.AppendUint32(nil, ownerFlag)},
@@ -102,7 +105,7 @@ func m1OwnedTableFor(name string, budget time.Duration) (*m1NFT, error) {
 	if err != nil {
 		return fail(err)
 	}
-	t := &nftables.Table{Name: name, Family: nftables.TableFamilyIPv4}
+	t := &nftables.Table{Name: name, Family: family}
 	batchData := []byte{0, unix.NFNETLINK_V0, 0, unix.NFNL_SUBSYS_NFTABLES}
 	newTable := nl.HeaderType(unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_NEWTABLE)
 	msgs, err := raw.SendMessages([]nl.Message{

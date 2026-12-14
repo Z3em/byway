@@ -31,6 +31,7 @@ func TestPersonalInvocation(t *testing.T) {
 		{args: []string{personalApprove, "unexpected"}, operands: []string{"unexpected"}},
 		{args: []string{"app"}, operands: []string{"app"}},
 		{args: []string{"--policy", "host", "id"}, operands: []string{"--policy", "host", "id"}},
+		{args: []string{"--switch", "host", "app"}, operands: []string{"--switch", "host", "app"}},
 		{args: []string{"--config", "byway.toml"}, legacy: true},
 		{legacy: true},
 	} {
@@ -110,6 +111,43 @@ account = "desktop"
 argv = ["/usr/bin/true", "one arg"]
 policy = "host"
 `
+
+func TestPersonalUnavailableOperations(t *testing.T) {
+	a := personalAccount{UID: 1200, GID: 1300}
+	daemon := personalServer{account: a}
+	user := personalPeer{cred: unix.Ucred{Uid: a.UID, Gid: a.GID}}
+	root := personalPeer{cred: unix.Ucred{Uid: 0}}
+	for _, tt := range []struct {
+		policy string
+		want   error
+	}{
+		{"direct", errPersonalDirectUnavailable},
+		{"missing", errPersonalUnknownPolicy},
+	} {
+		if err := runPersonalCLI([]string{"--policy", tt.policy, "true"}); !errors.Is(err, tt.want) {
+			t.Errorf("CLI policy %q: %v", tt.policy, err)
+		}
+		cfg := strings.Replace(personalTestConfig, `policy = "host"`, `policy = "`+tt.policy+`"`, 1)
+		if _, err := decodeConfig(strings.NewReader(cfg)); !errors.Is(err, tt.want) {
+			t.Errorf("config policy %q: %v", tt.policy, err)
+		}
+		if _, err := daemon.authorize(false, user, []string{personalPending, tt.policy, "true"}); !errors.Is(err, tt.want) {
+			t.Errorf("user wire policy %q: %v", tt.policy, err)
+		}
+		if _, err := daemon.authorize(true, root, []string{personalRoot, tt.policy, "true"}); !errors.Is(err, tt.want) {
+			t.Errorf("root wire policy %q: %v", tt.policy, err)
+		}
+		if _, err := daemon.authorize(true, user, []string{personalRoot, tt.policy, "true"}); err == nil || errors.Is(err, tt.want) {
+			t.Errorf("unauthenticated admin wire request reached policy parsing: %v", err)
+		}
+	}
+	if err := runPersonalCLI([]string{"--switch", "host", "app"}); !errors.Is(err, errPersonalSwitchUnavailable) {
+		t.Errorf("CLI switch: %v", err)
+	}
+	if _, err := daemon.authorize(true, root, []string{"switch", "host", "app"}); err == nil {
+		t.Error("daemon accepted unsupported switch operation")
+	}
+}
 
 func TestPersonalConfig(t *testing.T) {
 	cfg, err := decodeConfig(strings.NewReader(personalTestConfig))
@@ -360,13 +398,23 @@ func TestPersonalPlacementAndLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkPersonalPlacement(os.Getpid(), peer.pidfd, string(placement)); err != nil {
+	var unified string
+	for _, line := range strings.SplitAfter(string(placement), "\n") {
+		if strings.HasPrefix(line, "0::/") {
+			unified = line
+			break
+		}
+	}
+	if unified == "" {
+		t.Fatal("no unified cgroup membership record")
+	}
+	if err := checkPersonalPlacement(os.Getpid(), peer.pidfd, unified); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkPersonalPlacement(os.Getpid(), peer.pidfd, "0::/wrong\n"); err == nil {
 		t.Error("incorrect initial placement accepted")
 	}
-	if err := checkPersonalPlacement(os.Getpid(), -1, string(placement)); err == nil {
+	if err := checkPersonalPlacement(os.Getpid(), -1, unified); err == nil {
 		t.Error("placement accepted without pidfd")
 	}
 	for _, target := range []string{"./true", "usr/bin/true", "byway-no-such-test-payload", "/does-not-exist"} {
@@ -472,9 +520,9 @@ func TestPersonalUnixRecordsAndExactReap(t *testing.T) {
 	defer cancel()
 	server := personalServer{ctx: ctx, cancel: cancel, fault: make(chan error, 1)}
 	select {
-	case err := <-server.reap(fd):
-		if err != nil {
-			t.Fatalf("exact reap after releasing Go's process handle: %v", err)
+	case status := <-server.reap(fd):
+		if status.err != nil || status.code != 0 {
+			t.Fatalf("exact reap after releasing Go's process handle: %+v", status)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("reap timed out")
