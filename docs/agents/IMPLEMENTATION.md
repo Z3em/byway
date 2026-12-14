@@ -1,6 +1,6 @@
 # Byway implementation plan — v2
 
-**M1–M3 implemented and guest-tested; M4–M6 remain planned.** [Architecture v4](ARCHITECTURE.md)
+**M1–M4 implemented and guest-tested; M5–M6 remain planned.** [Architecture v4](ARCHITECTURE.md)
 defines behavior. This updates [plan v1](archive/IMPLEMENTATION-v1.md)
 with M4's approved outage limits. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
@@ -99,7 +99,7 @@ for refusal or administrator-assumed compatibility.
 
 ## M3 — One fixed direct uplink, end to end
 
-**Result:** [Fixed guest policy](../../README.md#fixed-direct-policy-m3-disposable-linux-guest-only)
+**Result:** [Fixed guest policy](../../README.md#direct-policy-disposable-linux-guest-only)
 uses independent owner and broker processes in the normal binary. The
 broker authenticates a fixed non-root credential profile and creates a
 gated child in the owner's cgroup at birth. After status acknowledgment
@@ -140,6 +140,13 @@ Restart the broker with the app running. Verify fresh sockets during downtime
 and after restart. Inject partial setup failures and compare inventories.
 
 ## M4 — Live routes and supervised recovery
+
+**Result:** [Integrated guest evidence](OUTAGE.md#integrated-m4-results).
+The normal binary passed 63 suite checks and three isolated destructive
+trials per build, with and without CGO. Go unit and race tests, vet, builds
+and module verification passed. The owner follows one configured interface;
+administrative switching remains M5. Rollback baseline: `02b8761`. Reverting
+code does not retire kernel objects. Discard uncertain guest overlays.
 
 **Option B approved, implementation pending.** [Owner outage trials](OUTAGE.md)
 reproduced stale next-hop use with the normal M3 binary and tested

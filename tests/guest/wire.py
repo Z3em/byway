@@ -103,10 +103,10 @@ def server(kind):
     sys.stdin.buffer.read()
 
 
-def exchange(s, proto, dst, tag, connect=True):
+def exchange(s, proto, dst, tag, connect=True, connected=False):
     s.settimeout(0.7)
     try:
-        if connect:
+        if connect and not connected:
             s.connect(dst)
         if proto == "tcp":
             with s.makefile("rb") as stream:
@@ -134,10 +134,8 @@ def counters(peer):
     return {c["name"]: c["packets"] for row in rows if (c := row.get("counter"))}
 
 
-def configure(peer, pid):
-    for ns in ((), peer):
-        ip("link", "set", "lo", "up", ns=ns)
-    for dev, local, remote in (("a", CLIENT_A, LAN_A), ("b", CLIENT_B, LAN_B)):
+def uplinks(peer, pid, devices):
+    for dev, local, remote in devices:
         far = "p" + dev
         ip("link", "add", "name", dev, "type", "veth", "peer", "name", far)
         ip("link", "set", far, "netns", str(pid))
@@ -149,6 +147,12 @@ def configure(peer, pid):
         for flag, gateway in zip(("-4", "-6"), remote):
             ip(flag, "route", "add", "default", "via", gateway, "dev", dev,
                "metric", "100" if dev == "a" else "200")
+
+
+def configure(peer, pid):
+    for ns in ((), peer):
+        ip("link", "set", "lo", "up", ns=ns)
+    uplinks(peer, pid, (("a", CLIENT_A, LAN_A), ("b", CLIENT_B, LAN_B)))
     ip("-6", "addr", "add", "fe80::a2/64", "dev", "a", "nodad")
     ip("-6", "addr", "add", "fe80::a1/64", "dev", "pa", "nodad", ns=peer)
     ip("-6", "addr", "add", "fe80::2/64", "dev", "b", "nodad")
@@ -249,10 +253,20 @@ def probe(managed):
         assert "byway" in Path("/proc/self/cgroup").read_text().lower()
     print("ready", flush=True)
     mixed = {}
+    retained = {}
     for line in sys.stdin:
         family, mode, dst = json.loads(line)
         proto = "tcp" if mode == "tcp" else "udp"
-        if mode == "mixed":
+        if mode in ("hold", "retain", "delayed"):
+            if mode == "hold":
+                retained[family] = sock(family, "udp")
+                retained[family].connect(tuple(dst))
+                retained[family, "delayed"] = sock(family, "udp")
+            if mode == "delayed":
+                result = exchange(retained[family, "delayed"], "udp", tuple(dst), "late", connect=False)
+            else:
+                result = exchange(retained[family], "udp", tuple(dst), "hold", connected=True)
+        elif mode == "mixed":
             if family not in mixed:
                 mixed[family] = sock(family, proto)
             result = exchange(mixed[family], proto, tuple(dst), str(dst[0]), connect=False)
@@ -262,13 +276,17 @@ def probe(managed):
         print(result, flush=True)
 
 
-def check(peer, app, family, mode, pair, expected, port=OPEN, scope=0):
+def request(app, family, mode, dst):
+    print(json.dumps([family, mode, dst]), file=app.stdin, flush=True)
+    return app.stdout.readline().strip()
+
+
+def check(peer, app, family, mode, pair, expected, port=OPEN, scope=0, source=None):
     before = counters(peer)
     dst = endpoint(pair, family, port, scope)
-    print(json.dumps([family, mode, dst]), file=app.stdin, flush=True)
-    result = app.stdout.readline().strip()
+    result = request(app, family, mode, dst)
     after = counters(peer)
-    seen = [p for p in PATHS if after[p] > before[p]]
+    seen = [p for p in (*PATHS, "alt") if p in after and after[p] > before[p]]
     detail = family, mode, dst, expected, seen, result
     assert seen == ([expected] if expected else []), detail
     if port == DENIED:
@@ -276,7 +294,8 @@ def check(peer, app, family, mode, pair, expected, port=OPEN, scope=0):
     else:
         assert after["blocked"] == before["blocked"] and result.startswith("ok "), detail
         if pair == PUBLIC:
-            source = {"pa": CLIENT_A, "pb": CLIENT_B, "wg0": ("10.77.0.2", "fd77::2")}[expected]
+            source = source or {"pa": CLIENT_A, "alt": CLIENT_A, "pb": CLIENT_B,
+                                "wg0": ("10.77.0.2", "fd77::2")}[expected]
             assert result.startswith(f"ok peer-saw=[{source[int(family == 'v6')]}]:"), detail
 
 

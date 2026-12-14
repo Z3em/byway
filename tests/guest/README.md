@@ -2,7 +2,7 @@
 
 Use a **fresh disposable offline Linux VM**. The guest runner requires
 root, `systemd-detect-virt`, Python 3, `ip`, `nft`, `unshare`, `nsenter`,
-`wg`, `mount`, veth and WireGuard kernel support, GNU coreutils and the
+`wg`, `mount`, veth, macvlan, WireGuard and LWT BPF kernel support, GNU coreutils and the
 [M3 amd64 kernel features](../../README.md#fixed-direct-policy-m3-disposable-linux-guest-only).
 Start with unused `/etc/byway` and `/run/byway`. It creates a temporary administrator configuration
 there. The test deliberately authorizes a Python interpreter for an isolated
@@ -10,12 +10,12 @@ probe user. Do not copy that configuration onto a workstation.
 
 1. On a matching Linux architecture, build from the repository root with
    `CGO_ENABLED=0 go build -o /path/to/staging/byway .`.
-2. Copy `tests/guest/{run.sh,host.py,inventory.py,wire.py,direct.py}` and the repository's
+2. Copy `tests/guest/{run.sh,host.py,inventory.py,wire.py,direct.py,live.py}` and the repository's
    `example.toml` and `example-policies.toml` into that staging directory. Present it
    read-only with execution enabled; preserve the binary's execute bits.
 3. As root in the guest, run `bash /mnt/run.sh` if mounted at `/mnt`.
    The runner launches applications as non-root and uses root for planning,
-   network fixtures and the two temporary M3 services.
+   network fixtures and the temporary supervisor, owner and broker.
 4. Require exit zero and the final unchanged-inventory message. Discard
    the overlay after testing, particularly on failure.
 
@@ -42,5 +42,27 @@ surviving app across broker loss (the lost foreground status diagnostic
 is expected). Two further trials force failure at the owner listener and
 at pin-directory creation, the latter in a private mount namespace.
 Each trial compares network state, checks pin and cgroup removal and
-requires refusal of the issued mark. The five boot-scoped records remain
+requires refusal of the issued mark. Boot-scoped records remain
 under `/run/byway`; discard the overlay rather than rerunning in place.
+
+`live.py` keeps both gateways reachable and checks peer ingress through
+different MAC addresses. It changes gateways and addresses with the broker
+down, exercises router advertisements, and stops the owner or kills it
+while its supervisor is paused. The test resumes the supervisor without
+supplying it any recovery evidence. To also suspend the **entire guest**,
+only in an unattended disposable VM with RTC wake support, invoke the
+runner with `BYWAY_GUEST_SUSPEND=1`. This uses `rtcwake -m mem` and checks
+that boot time advanced during sleep, not just ordinary elapsed time.
+
+For record-loss, corruption and supervisor-loss checks, use **a separate fresh overlay
+per command**, not the normal suite's overlay:
+
+```sh
+timeout 90 unshare --net python3 -IBu /mnt/live.py missing
+timeout 90 unshare --net python3 -IBu /mnt/live.py corrupt
+timeout 90 unshare --net python3 -IBu /mnt/live.py supervisor
+```
+
+The first two trials intentionally destroy the only on-disk recovery record.
+Require refusal and expired forwarding, then discard the overlay. Do not
+reconstruct the record or attempt to reclaim the remaining objects.

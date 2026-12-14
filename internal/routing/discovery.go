@@ -114,6 +114,15 @@ func routeKind(r row) string {
 	}
 	return "unicast"
 }
+func routeHopLimit(r row) (uint32, bool) {
+	a, ok := r["metrics"].([]any)
+	if !ok || len(a) != 1 || len(object(a[0])) != 1 || text(r, "protocol") != "ra" {
+		return 0, false
+	}
+	n, ok := number(object(a[0])["hoplimit"])
+	return n, ok && n > 0 && n <= 255
+}
+
 func routeDenial(r row) bool {
 	switch routeKind(r) {
 	case "blackhole", "unreachable", "prohibit":
@@ -122,9 +131,14 @@ func routeDenial(r row) bool {
 	return false
 }
 func plainRoute(r row) bool {
+	if _, present := r["metrics"]; present {
+		if _, ok := routeHopLimit(r); !ok {
+			return false
+		}
+	}
 	flags, _ := r["flags"].([]any)
 	return routeKind(r) == "unicast" && (r["flags"] == nil || len(flags) == 0 && flags != nil) &&
-		hasOnly(r, "dst dev gateway table type protocol scope prefsrc metric flags pref expires")
+		hasOnly(r, "dst dev gateway table type protocol scope prefsrc metric flags pref expires metrics")
 }
 func familyAddr(a netip.Addr, i int) bool {
 	return a.IsValid() && !a.Is4In6() && a.Zone() == "" && a.Is4() == (i == 0)
@@ -291,7 +305,7 @@ func (f *familyPlan) discover(report *Report, p config.DirectPolicy, e Inventory
 			continue
 		}
 		gw, err := netip.ParseAddr(text(rt, "gateway"))
-		if !plainRoute(rt) || err != nil || !familyAddr(gw, i) ||
+		if !plainRoute(rt) || rt["metrics"] != nil && i != 1 || err != nil || !familyAddr(gw, i) ||
 			(!gw.IsGlobalUnicast() && !(i == 1 && gw.IsLinkLocalUnicast())) {
 			unknown("Unsupported uplink default")
 			return
@@ -302,6 +316,9 @@ func (f *familyPlan) discover(report *Report, p config.DirectPolicy, e Inventory
 				unknown("Uplink default is expiring or expiry is unrecognized")
 				return
 			}
+		} else if text(rt, "protocol") == "ra" {
+			unknown("RA default has no verified expiry")
+			return
 		}
 		onlink := i == 1 && gw.IsLinkLocalUnicast()
 		for _, c := range routes {
@@ -322,8 +339,12 @@ func (f *familyPlan) discover(report *Report, p config.DirectPolicy, e Inventory
 		}
 		if !candidate || metric < best {
 			candidate, best, f.Gateway = true, metric, gw.String()
-		} else if metric == best && f.Gateway != gw.String() {
-			f.Gateway = ""
+			f.HopLimit, _ = routeHopLimit(rt)
+		} else if metric == best {
+			h, _ := routeHopLimit(rt)
+			if f.Gateway != gw.String() || f.HopLimit != h {
+				f.Gateway = ""
+			}
 		}
 	}
 	if !candidate {

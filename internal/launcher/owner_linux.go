@@ -9,6 +9,9 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -17,13 +20,23 @@ import (
 )
 
 type owner struct {
-	g          config.GuestProfile
-	ledger     issuanceRecord
-	ledgerPath string
-	lastRecord []byte
-	cgroup     int
-	pinsDir    bool
-	classifier socketClassifier
+	g               config.GuestProfile
+	ledger          issuanceRecord
+	ledgerPath      string
+	lastRecord      []byte
+	recordFile      recordFileID
+	cgroup          int
+	pinsDir         bool
+	classifier      socketClassifier
+	supervisor      int
+	leases          []routeLease
+	mu              sync.Mutex
+	current         routing.Report
+	epoch, until    uint64
+	dirty           bool
+	witnessSequence uint64
+	witnessLost     bool
+	uplinkEpoch     uint64
 }
 
 func checkedMount(path string, magic int64) (int, error) {
@@ -47,11 +60,19 @@ func checkedMount(path string, magic int64) (int, error) {
 }
 
 func (o *owner) evidence() (routing.Inventory, []routing.RouteObject, error) {
+	w, err := o.witness(witnessPacket{Kind: "barrier"})
+	if err != nil {
+		return routing.Inventory{}, nil, err
+	}
+	return o.liveEvidence(w.Deleted)
+}
+
+func (o *owner) liveEvidence(deleted [2]bool) (routing.Inventory, []routing.RouteObject, error) {
 	e := routing.ReadInventory()
 	if e.Boot != o.ledger.Boot || e.Namespace != o.ledger.NetworkNamespace {
 		return e, nil, fmt.Errorf("owner boot or network namespace changed")
 	}
-	e, found, err := routing.SubtractOwned(e, o.ledger.Installed)
+	e, found, err := routing.SubtractLive(e, o.ledger.Installed, deleted)
 	if err != nil {
 		return e, nil, err
 	}
@@ -60,7 +81,7 @@ func (o *owner) evidence() (routing.Inventory, []routing.RouteObject, error) {
 	if !routing.ResourcesVacant(o.g.Policy, e) {
 		return e, nil, fmt.Errorf("foreign occupancy of reserved resources")
 	}
-	return e, found, nil
+	return e, found, routing.VerifyLeaseRoutes(found)
 }
 
 func (o *owner) checkCgroup() error {
@@ -88,54 +109,40 @@ func (o *owner) checkPinDir() error {
 		return err
 	}
 	for _, f := range files {
-		if !(f.Name() == "mark" && o.classifier.mapPinned || f.Name() == "socket" && o.classifier.linkPinned) ||
-			!f.Type().IsRegular() {
+		ok := f.Name() == "mark" && o.classifier.mapPinned || f.Name() == "socket" && o.classifier.linkPinned
+		for _, l := range o.leases {
+			ok = ok || f.Name() == l.Name+"_map" || f.Name() == l.Name+"_prog"
+		}
+		if !ok || !f.Type().IsRegular() {
 			return fmt.Errorf("unexpected pin directory object")
 		}
 	}
 	return nil
 }
 
-func (o *owner) verifyRouting() (routing.Report, error) {
-	e, _, err := o.evidence()
-	if err != nil {
-		return routing.Report{}, err
-	}
-	if err = routing.CheckForeign(o.g.Policy, e); err != nil {
-		return routing.Report{}, err
-	}
-	p := routing.Plan("guest", o.g.Policy, e)
-	if p.Decision != "propose" || !reflect.DeepEqual(p, o.ledger.Baseline) {
-		return p, fmt.Errorf("live foreign evidence or family decision changed")
-	}
-	return p, nil
-}
-
-func (o *owner) verify() (routing.Report, error) {
+func (o *owner) verifyProtection() error {
 	if err := o.verifyRecord(); err != nil {
-		return routing.Report{}, err
+		return err
 	}
 	g, err := config.LoadGuest()
 	if err != nil || !reflect.DeepEqual(g, o.g) {
-		return routing.Report{}, fmt.Errorf("guest config changed")
-	}
-	p, err := o.verifyRouting()
-	if err != nil {
-		return p, err
+		return fmt.Errorf("guest config changed")
 	}
 	if err = o.checkCgroup(); err != nil {
-		return routing.Report{}, err
+		return err
 	}
 	if err = o.checkPinDir(); err != nil {
-		return routing.Report{}, err
+		return err
 	}
 	if err = o.classifier.verify(o.cgroup, o.ledger.CgroupInode, o.g.Policy.Mark); err != nil {
-		return routing.Report{}, err
+		return err
 	}
-	// The planner evaluates the foreign inventory, not ownership. Report those
-	// assumptions separately from the verified state of our own objects.
-	p.Decision, p.Authority, p.Ownership, p.Resources.State = "verified", "owner", "verified", "owned"
-	return p, nil
+	for _, l := range o.leases {
+		if err = l.verify(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (o *owner) prepare(ctx context.Context) error {
@@ -162,11 +169,11 @@ func (o *owner) prepare(ctx context.Context) error {
 		return err
 	}
 	p := routing.Plan("guest", o.g.Policy, e)
-	if p.Decision != "propose" {
+	if p.Decision != "propose" && !p.CanWaitForUplink() {
 		return fmt.Errorf("guest planner refused; review `byway --plan guest`")
 	}
-	o.ledger = issuanceRecord{Version: 1, Boot: e.Boot, NetworkNamespace: e.Namespace, UID: o.g.UID, GID: o.g.GID,
-		Policy: o.g.Policy, Baseline: p, Desired: routing.DesiredObjects(o.g.Policy, p)}
+	o.ledger = issuanceRecord{Version: 2, Boot: e.Boot, NetworkNamespace: e.Namespace, UID: o.g.UID, GID: o.g.GID,
+		Policy: o.g.Policy, Acceptance: o.g.Policy.Accept}
 	if err = o.issuePath(); err != nil {
 		return err
 	}
@@ -208,30 +215,7 @@ func (o *owner) prepare(ctx context.Context) error {
 	if err = o.classifier.prepare(o.g.Policy.Mark); err != nil {
 		return err
 	}
-	for i, r := range o.ledger.Desired {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
-		if err = o.record("preparing", fmt.Sprintf("exclusive add object %d", i)); err != nil {
-			return err
-		}
-		if err = r.Mutate(true); err != nil {
-			return routing.ObjectError("add", r, err)
-		}
-		o.ledger.Installed = append(o.ledger.Installed, r)
-		if err = o.record("preparing", fmt.Sprintf("acknowledged add object %d", i)); err != nil {
-			return err
-		}
-	}
-	e, seen, err := o.evidence()
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(routing.Plan("guest", o.g.Policy, e), p) {
-		return fmt.Errorf("foreign evidence changed during staging")
-	}
-	o.ledger.Installed = seen
-	if err = o.record("preparing", "routing readback; attach and pin classifier"); err != nil {
+	if err = o.record("preparing", "attach and pin classifier"); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
@@ -240,10 +224,10 @@ func (o *owner) prepare(ctx context.Context) error {
 	if err = o.classifier.attach(o.cgroup, o.ledger.CgroupInode); err != nil {
 		return err
 	}
-	if _, err = o.verify(); err != nil {
+	if err = o.record("active", "classifier attached; no route generation"); err != nil {
 		return err
 	}
-	return o.record("active", "verified initial classifier and routing")
+	return o.reconcile(ctx)
 }
 
 func (o *owner) quiescent() error {
@@ -263,6 +247,9 @@ func (o *owner) quiescent() error {
 }
 
 func (o *owner) cleanup() error {
+	if err := o.revoke(); err != nil {
+		return err
+	}
 	if err := o.verifyRecord(); err != nil {
 		return err
 	}
@@ -282,33 +269,10 @@ func (o *owner) cleanup() error {
 			return err
 		}
 	}
-	_, seen, err := o.evidence()
-	if err != nil {
+	if err := o.retireRoutes(); err != nil {
 		return err
 	}
-	o.ledger.Installed = seen
-	for _, kind := range []string{"selector", "exception", "throw", "route"} {
-		for i := 0; i < len(o.ledger.Installed); {
-			r := o.ledger.Installed[i]
-			if r.Kind != kind {
-				i++
-				continue
-			}
-			if err = o.record("retiring", fmt.Sprintf("remove verified %s family %d", kind, r.Family)); err != nil {
-				return err
-			}
-			if err = r.Mutate(false); err != nil {
-				return routing.ObjectError("delete", r, err)
-			}
-			o.ledger.Installed = append(o.ledger.Installed[:i], o.ledger.Installed[i+1:]...)
-			if _, _, err = o.evidence(); err != nil {
-				return err
-			}
-			if err = o.record("retiring", "removal verified"); err != nil {
-				return err
-			}
-		}
-	}
+	var err error
 	if err = o.record("retiring", "remove verified classifier pins and cgroup"); err != nil {
 		return err
 	}
@@ -373,7 +337,14 @@ func (o *owner) admit(ctx context.Context, conn int) error {
 	if !o.exactChild(broker, child.PID, fds[0]) {
 		return fmt.Errorf("exact child placement or credentials not verified")
 	}
-	p, err := o.verify()
+	o.mu.Lock()
+	err = o.reconcile(ctx)
+	var p routing.Report
+	var revision uint64
+	if err == nil {
+		p, revision, err = o.admission()
+	}
+	o.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -383,7 +354,9 @@ func (o *owner) admit(ctx context.Context, conn int) error {
 	if _, _, err = expectPacket(conn, "release", 0, admitTimeout); err != nil {
 		return err
 	}
-	if _, err = o.verify(); err != nil {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err = o.reconcile(ctx); err != nil {
 		return err
 	}
 	// Reporting can block. An app removed or rebound during that interval
@@ -403,6 +376,13 @@ func (o *owner) admit(ctx context.Context, conn int) error {
 		!o.exactChild(broker, child.PID, fds[0]) {
 		return fmt.Errorf("child or launch channels lost before release")
 	}
+	if _, now, err := o.admission(); err != nil || now != revision {
+		return fmt.Errorf("verified policy changed or expired before release: %v", err)
+	}
+	if ctx.Err() != nil || !pidfdMatches(fds[0], child.PID) || !pendingConnection(conn) || !pendingConnection(fds[2]) ||
+		!validDeadline(o.until) {
+		return fmt.Errorf("child or launch channels lost at release")
+	}
 	// The owner, not the broker or CLI, performs the one-shot release
 	// while this synchronous admission still owns the policy transaction.
 	if err = sendPacket(fds[1], packet{Kind: "go"}); err != nil {
@@ -411,7 +391,10 @@ func (o *owner) admit(ctx context.Context, conn int) error {
 	return sendPacket(conn, packet{Kind: "released"})
 }
 
-func runOwner() error {
+func runOwnerChild() error {
+	if len(os.Args) != 2 {
+		return fmt.Errorf("invalid internal owner invocation")
+	}
 	if err := adminGuest(); err != nil {
 		return err
 	}
@@ -419,21 +402,40 @@ func runOwner() error {
 	if err != nil {
 		return err
 	}
-	lock, err := daemonLock(runtimeDir + "/owner.lock")
-	if err != nil {
-		return err
+	const supervisor = 3
+	peer, err := unix.GetsockoptUcred(supervisor, unix.SOL_SOCKET, unix.SO_PEERCRED)
+	var death int32
+	_, _, e := unix.Syscall6(unix.SYS_PRCTL, unix.PR_GET_PDEATHSIG, uintptr(unsafe.Pointer(&death)), 0, 0, 0, 0)
+	if err != nil || e != 0 || death != int32(unix.SIGKILL) || peer.Uid != 0 || int(peer.Pid) != os.Getppid() ||
+		!sameObject("/proc/self/exe", procID(int(peer.Pid), "exe")) {
+		return fmt.Errorf("internal owner requires inherited supervisor")
 	}
-	defer unix.Close(lock)
 	ctx, stop := signal.NotifyContext(context.Background(), unix.SIGTERM, unix.SIGINT)
 	defer stop()
-	o := owner{g: g, cgroup: -1, classifier: emptyBPF()}
+	o := owner{g: g, cgroup: -1, classifier: emptyBPF(), supervisor: supervisor}
 	defer func() {
+		for _, l := range o.leases {
+			l.close()
+		}
 		o.classifier.close()
 		if o.cgroup >= 0 {
 			unix.Close(o.cgroup)
 		}
 	}()
-	if err = o.prepare(ctx); err != nil {
+	w, err := o.witness(witnessPacket{Kind: "hello"})
+	if err != nil {
+		return err
+	}
+	if w.Checkpoint.Revision != 0 {
+		if w.Socket.Ino != 0 {
+			if got, e := currentSocket(); e != nil || got != w.Socket {
+				return fmt.Errorf("supervised listener identity changed: %v", e)
+			}
+		}
+		if err = o.recover(ctx, w); err != nil {
+			return fmt.Errorf("supervised adoption refused: %w", err)
+		}
+	} else if err = o.prepare(ctx); err != nil {
 		if len(o.lastRecord) != 0 {
 			if e := o.cleanup(); e != nil {
 				return fmt.Errorf("preparation failed: %v; cleanup refused or incomplete: %w; discard guest overlay", err, e)
@@ -442,37 +444,94 @@ func runOwner() error {
 		}
 		return err
 	}
-	ln, err := listenDaemon(ownerSock, 0600)
+	// Only the worker listens; a dead worker never leaves an accepting
+	// backlog in the supervisor while it is stopped.
+	ln, err := o.listener(w.Socket)
 	if err != nil {
 		if e := o.cleanup(); e != nil {
 			return fmt.Errorf("owner listener failed: %v; cleanup incomplete: %w", err, e)
 		}
 		return err
 	}
-	defer unix.Unlink(ownerSock)
 	defer unix.Close(ln)
 	fmt.Fprintln(os.Stderr, "byway: owner guest ready")
+	return o.serve(ctx, ln)
+}
+
+func (o *owner) serve(ctx context.Context, ln int) error {
+	defer func() { _ = o.revoke() }()
+	watch, err := routing.Watch()
+	if err != nil {
+		return err
+	}
+	defer unix.Close(watch)
+	done := make(chan struct{}, 1)
+	conn := -1
+	closeAdmission := func() {
+		if conn >= 0 {
+			_ = unix.Shutdown(conn, unix.SHUT_RDWR)
+			<-done
+			unix.Close(conn)
+			conn = -1
+		}
+	}
+	defer closeAdmission()
+	next := time.Now().Add(250 * time.Millisecond)
+	var lastError string
 	for ctx.Err() == nil {
-		p := []unix.PollFd{{Fd: int32(ln), Events: unix.POLLIN}}
-		n, e := unix.Poll(p, 250)
-		if e == unix.EINTR || n == 0 && e == nil {
+		if conn >= 0 {
+			select {
+			case <-done:
+				unix.Close(conn)
+				conn = -1
+			default:
+			}
+		}
+		listen := ln
+		if conn >= 0 {
+			listen = -1
+		}
+		p := []unix.PollFd{{Fd: int32(listen), Events: unix.POLLIN}, {Fd: int32(watch), Events: unix.POLLIN}}
+		_, e := unix.Poll(p, 25)
+		if e == unix.EINTR {
 			continue
 		}
 		if e != nil {
 			return fmt.Errorf("owner listener stopped; state retained: %w", e)
 		}
-		conn, e := acceptDaemon(ln)
+		if p[1].Revents != 0 || !time.Now().Before(next) {
+			if e = routing.DrainWatch(watch, nil); e != nil {
+				return e
+			}
+			next = time.Now().Add(250 * time.Millisecond)
+			o.mu.Lock()
+			e = o.reconcile(ctx)
+			o.mu.Unlock()
+			if e != nil && ctx.Err() == nil && e.Error() != lastError {
+				lastError = e.Error()
+				fmt.Fprintf(os.Stderr, "byway: owner guest reconciliation: %v\n", e)
+			} else if e == nil {
+				lastError = ""
+			}
+		}
+		if ctx.Err() != nil || p[0].Revents&unix.POLLIN == 0 {
+			continue
+		}
+		conn, e = acceptDaemon(ln)
 		if e == unix.EAGAIN || e == unix.EINTR {
 			continue
 		}
 		if e != nil {
 			return fmt.Errorf("owner listener stopped; state retained: %w", e)
 		}
-		if e = o.admit(ctx, conn); e != nil {
-			_ = sendPacket(conn, packet{Kind: "error", Error: e.Error()})
-		}
-		unix.Close(conn)
+		go func(fd int) {
+			if e := o.admit(ctx, fd); e != nil {
+				_ = sendPacket(fd, packet{Kind: "error", Error: e.Error()})
+			}
+			done <- struct{}{}
+		}(conn)
 	}
+	closeAdmission()
 	if err = o.cleanup(); err != nil {
 		return fmt.Errorf("owner shutdown incomplete: %w; discard guest overlay", err)
 	}

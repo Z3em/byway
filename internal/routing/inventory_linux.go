@@ -138,6 +138,7 @@ func ReadInventory() Inventory {
 	ipTool := selectHelper(config.ValidateTarget, "/usr/bin/ip", "/usr/sbin/ip")
 	nftTool := selectHelper(config.ValidateTarget, "/usr/sbin/nft", "/usr/bin/nft")
 	read := func() (e Inventory) {
+		e.deadline = bootNow() + leaseWindow
 		e.Boot, e.Namespace = inventoryIdentity()
 		e.IPHelperUnavailable, e.NFTHelperUnavailable = ipTool == "", nftTool == ""
 		ip := func(args ...string) []row {
@@ -152,6 +153,9 @@ func ReadInventory() Inventory {
 			a, _ := l["addr_info"].([]any)
 			for _, v := range a {
 				r := object(v)
+				if text(r, "scope") == "global" {
+					e.capLifetime(r["valid_life_time"], true)
+				}
 				normalizeLifetime(r, "valid_life_time")
 				normalizeLifetime(r, "preferred_life_time")
 			}
@@ -163,6 +167,9 @@ func ReadInventory() Inventory {
 				normalizeRule(r)
 			}
 			for _, r := range e.Families[i].Routes {
+				if r["expires"] != nil {
+					e.capLifetime(r["expires"], false)
+				}
 				normalizeLifetime(r, "expires")
 			}
 		}
@@ -173,7 +180,35 @@ func ReadInventory() Inventory {
 		return e
 	}
 	a, b := read(), read()
+	a.deadline = min(a.deadline, b.deadline)
 	boot, ns := inventoryIdentity()
 	a.Stable = ctx.Err() == nil && a.Boot == boot && a.Namespace == ns && safeJSON(a) == safeJSON(b)
 	return a
+}
+
+const leaseWindow = 1_000_000_000
+
+func bootNow() uint64 {
+	var t unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_BOOTTIME, &t) != nil {
+		return 0
+	}
+	return uint64(t.Nano())
+}
+
+func BootNow() uint64                { return bootNow() }
+func (e Inventory) Deadline() uint64 { return e.deadline }
+
+// ip's remaining seconds can be rounded up. Subtract a full second and
+// anchor at the start of the complete observation, not command completion.
+func (e *Inventory) capLifetime(v any, address bool) {
+	n, ok := number(v)
+	if address && n == ^uint32(0) {
+		return
+	}
+	if !ok || n <= 1 {
+		e.deadline = 0
+		return
+	}
+	// Any reported lifetime >=2s already exceeds our observation window.
 }

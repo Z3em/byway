@@ -140,15 +140,15 @@ hooks and legacy firewall mechanisms remain explicit compatibility unknowns.
 As a result a live proposal needs acceptance even on a simple guest.
 Missing native nftables inventory refuses without an acceptance fingerprint.
 
-Fingerprints are versioned SHA-256 values over the named policy without its
-acceptance table, the normalized observation, and the specific issue ID.
+Default (v1) fingerprints are SHA-256 values over the named policy without
+its acceptance table, the full normalized observation, and the specific issue ID.
 Positive ticking lifetimes and traffic counters do not churn fingerprints;
 changes to observable identities, predicates, config and route state do.
 Changes outside coverage are not detectable, and a fingerprint is not
 proof that an unobserved mechanism has not changed. Review the report and
 its evidence limits rather than automatically copying its fingerprints.
 
-## Fixed direct policy (M3, disposable Linux guest only)
+## Direct policy (disposable Linux guest only)
 
 In `/etc/byway/config.toml` add an app with `policy = "direct"`,
 `profile = "guest"`, `uids = [65534]`, and a trusted native ELF `path`.
@@ -169,24 +169,37 @@ interface = "b"
 mark = 0xb701
 table = 707
 priorities = [32760, 32761, 32762]
+accept_scope = 2
 [accept]
-# Fill in the applicable M2 issue IDs and review-bound fingerprints.
+# Fill in the applicable issue IDs and newly reviewed fingerprints.
 ```
 
 Reserve these numbers administratively in both families, including against
-other mark users. Use `--plan guest` with matching settings in the separate
-M2 file to obtain fingerprints for the unchanged guest inventory. Copy
-only reviewed assumptions; the owner checks them afresh. The third priority
-is reserved but unused. Overrides, split defaults and route expiry are not
-supported. Mount cgroup v2 at `/sys/fs/cgroup` and bpffs at `/sys/fs/bpf`.
-M3 requires an amd64 guest with `clone3` cgroup placement, pidfds,
+other mark users. For live uplink changes, opt in with `accept_scope = 2`
+in **both** the guest profile and `[policies.guest]` in the planner file.
+Use `--plan guest` to obtain fresh fingerprints and copy only individually
+reviewed entries. The supported `v2-…` fingerprints apply to `socket-writers`,
+`other-packet-hooks`, and the supported IPv4/IPv6 foreign-routing issues.
+They bind the boot, network namespace, declared policy, and remaining
+routing, mark, firewall and destination evidence. They exclude the selected
+uplink's independently checked live link identity, supported main defaults,
+addresses, address-derived kernel routes and the device's stock IPv6
+local-table multicast entry. Other unknowns still bind the
+full inventory. Without this opt-in, v1 fingerprints retain their original
+scope: changed inventories can withdraw direct routing and block admission.
+Neither scope accepts a wildcard or inventories previously unobserved hooks.
+
+The third priority is reserved but unused. Overrides and split defaults
+are not supported by the owner. Mount cgroup v2 at `/sys/fs/cgroup` and bpffs
+at `/sys/fs/bpf`. The owner requires an amd64 guest with `clone3` cgroup placement, pidfds,
 `SO_PEERPIDFD` (Linux 6.5+), and cgroup socket-create BPF links. Use the same
 user, mount, PID, cgroup and network namespaces for both services and the
 caller, with the initial cgroup namespace. The administrator commands
 need root privileges in the guest, including for peer process inspection.
 Use trusted native `ip` and `nft` for M2 evidence. The owner accepts stock
 routing rules and a bounded late WireGuard default pair, not general VPN
-routing, split defaults or arbitrary policy rules. It stages marked
+routing, split defaults or arbitrary policy rules. The guest kernel must
+support LWT output BPF and its boot-time clock helper. The owner stages marked
 `main`-without-default and direct selectors only for ready families and
 leaves the other family ambient.
 
@@ -204,9 +217,7 @@ for headless calls. Foreground streams are passed directly and CLI returns
 the app exit code (128 plus signal on signal exit); `--detach` uses
 `/dev/null` and returns after the exec handshake. Loss of the CLI or broker
 before release cancels pending admission; after release it does not kill
-the app. Keep routing stable during a trial: drift can refuse new
-admissions, but M3 does not withdraw stale routes for running apps. This
-is not a sandbox or terminal job-control proxy; it assumes the authorized
+the app. This is not a sandbox or terminal job-control proxy; it assumes the authorized
 same-UID user is nonhostile.
 
 Stop the broker and wait for all direct apps to exit before sending the
@@ -215,27 +226,41 @@ owner SIGTERM for verified teardown. Wait for
 Stopping or restarting the broker
 does not touch networking. A non-quiescent or uncertain owner shutdown
 does not authorize cleanup or adoption; discard the guest overlay, not
-the ledger. No owner restart/recovery, live route reconciliation, desktop
-trial, or host fallback is supported.
+the ledger. No cold adoption, desktop trial, interface switching, or
+forced `host` fallback is supported.
 
 ## What happens if the network changes or the policy owner stops?
 
-**Current M3 binary:** a running app can keep using an obsolete gateway
-indefinitely. The one-second limit below is the approved M4 design, not
-protection provided by this build.
+The owner reconciles changes on the configured uplink without the broker.
+A positively unavailable family can use ambient routing once its selector
+has been removed; when neither family is ready, new direct admissions are
+refused. IPv6 router advertisements without a verifiable lifetime are not
+used for direct routing.
 
-**Planned M4 behavior:** Byway will check each packet using a Byway direct
-default route against a kernel-enforced deadline. The owner will aim to
-revalidate the route every 250 ms. If the gateway changes just after a
-check, **the old gateway may still be authorized for up to one second**
-from the start of the last successful validation, even if the owner stops.
+Each packet using a Byway direct default must pass a kernel deadline check.
+The owner targets revalidation every 250 ms and also reacts to kernel
+notifications. If the gateway changes just after a check, **the old gateway
+may still be authorized for up to one second** from the earliest supporting
+observation, even if the owner stops. The deadline uses suspend-inclusive
+boot time and is capped conservatively at any observed upstream expiry.
 
-- At expiry, the kernel will drop packets using that expired direct route.
+- At expiry, or if the deadline entry is missing, the kernel drops packets using that direct route.
   It won't automatically retry them through the VPN or `host`. Applications
   may see send errors or timeouts, and connections may break.
 - Packets already past the check can still leave the machine or arrive
   later, for example after waiting for a neighbor's address.
 - One second limits **authorization**, not delivery or recovery time.
-  After a restart, the owner must verify ownership and current networking
-  before restoring direct forwarding. If verification fails, the
-  interruption can last longer than one second.
+  `byway --owner guest` supervises and restarts its worker after a crash.
+  It does not publish leases itself. The replacement verifies the durable
+  issuance against the parent's surviving checkpoint and verifies live
+  kernel identities before reconciling fresh routes. If the supervisor
+  is lost, the worker stops and the leases expire; starting a new supervisor
+  cannot adopt residue. Interrupted mutations, lost notifications, or
+  missing, corrupt or replayed state may require discarding the guest.
+
+Route readback provides the LWT program's correlation name, **not** its
+kernel ID. Verification relies on exclusive installation with the held
+program FD, strict route readback, verified BPF pins and their relationships,
+and continuous kernel notifications under the administrator's exclusive
+reservation. It does not protect against a hostile privileged administrator
+capable of rewriting the installation or its evidence.

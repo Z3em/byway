@@ -16,6 +16,7 @@ type row map[string]any
 // Nil dumps denote unavailable evidence; an empty non-nil dump was observed.
 type familyEvidence struct{ Routes, Rules []row }
 type Inventory struct {
+	deadline                                  uint64
 	IPHelperUnavailable, NFTHelperUnavailable bool
 	Boot, Namespace                           string
 	Stable                                    bool
@@ -46,6 +47,7 @@ type familyPlan struct {
 	Readiness string       `json:"readiness"`
 	Effective string       `json:"effective"`
 	Gateway   string       `json:"gateway,omitempty"`
+	HopLimit  uint32       `json:"hoplimit,omitempty"`
 	Actions   []planAction `json:"actions"`
 }
 type resourcePlan struct {
@@ -68,7 +70,21 @@ type Report struct {
 	Issues        []planIssue   `json:"issues"`
 }
 
-const plannerVersion = 1 // bump when evidence interpretation or fingerprints change
+const plannerVersion = 1 // original full-inventory fingerprint domain
+
+// CanWaitForUplink permits an owner to start without any direct selector,
+// but not to treat an unknown or incompatible uplink as positively absent.
+func (r Report) CanWaitForUplink() bool {
+	if r.Resources.State != "vacant" || r.Families[0].Readiness != "absent" || r.Families[1].Readiness != "absent" {
+		return false
+	}
+	for _, issue := range r.Issues {
+		if issue.ID != "no-ready-family" && (issue.Kind != "unknown" || issue.Accepted == nil || !*issue.Accepted) {
+			return false
+		}
+	}
+	return true
+}
 
 func text(r row, k string) string { s, _ := r[k].(string); return s }
 func number(v any) (uint32, bool) {
@@ -194,6 +210,11 @@ func Plan(name string, p config.DirectPolicy, e Inventory) Report {
 			if e.Stable && e.Boot != "" && e.Namespace != "" && it.ID != "nft-unavailable" && it.ID != "nft-helper-unavailable" {
 				it.Fingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%x:%s", h, it.ID))))
 				match = p.Accept[it.ID] == it.Fingerprint
+				if scoped, ok := dynamicEvidence(p, e, it.ID); p.AcceptScope == 2 && ok {
+					v2 := fmt.Sprintf("v2-%x", sha256.Sum256([]byte(safeJSON([]any{2, name, p, it.ID, scoped}))))
+					match = p.Accept[it.ID] == v2
+					it.Fingerprint = v2
+				}
 			}
 			it.Accepted = &match
 			unknown, assumed = unknown || !match, assumed || match

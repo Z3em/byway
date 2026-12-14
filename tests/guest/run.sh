@@ -27,6 +27,7 @@ for trial in 0 1 2 3; do
     timeout 60 unshare --net python3 -IBu direct.py "$trial"
 done
 timeout 60 unshare --mount --propagation private --net python3 -IBu direct.py 4
+timeout 90 unshare --net python3 -IBu live.py
 snapshot >"$work/after"
 cmp -s "$work/before" "$work/after"
 echo "PASS unchanged rules, routes, nftables and Byway pin/cgroup names"

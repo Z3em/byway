@@ -10,6 +10,8 @@ interface = "b"
 mark = 0xb701
 table = 707
 priorities = [32760, 32761, 32762]
+# Opt in separately in the matching planner policy and review fresh v2 fingerprints.
+accept_scope = 2
 
 [accept]
 # socket-writers = "..."

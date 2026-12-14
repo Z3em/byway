@@ -138,7 +138,7 @@ func parseGuest(data string) (g GuestProfile, err error) {
 		delete(m, k)
 	}
 	for k := range m {
-		if !strings.Contains(" interface mark table priorities accept ", " "+k+" ") {
+		if !strings.Contains(" interface mark table priorities accept accept_scope ", " "+k+" ") {
 			return g, fmt.Errorf("unsupported guest policy setting")
 		}
 	}
@@ -179,6 +179,7 @@ type DirectPolicy struct {
 	Priorities  [3]uint32
 	Overrides   []string
 	Split       []SplitDefault
+	AcceptScope uint32            `json:",omitempty"`
 	Accept      map[string]string `json:"-"`
 }
 
@@ -186,7 +187,7 @@ var (
 	policyName      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$`)
 	deviceName      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$`)
 	acceptID        = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,127}$`)
-	fingerprintText = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	fingerprintText = regexp.MustCompile(`^(v2-)?[0-9a-f]{64}$`)
 )
 
 func Uint32(v any) (uint32, bool) {
@@ -285,6 +286,12 @@ func parsePolicy(m map[string]any) (p DirectPolicy, err error) {
 				p.Split = append(p.Split, SplitDefault{t, d, [2]string{x, y}})
 			}
 			slices.SortFunc(p.Split, func(a, b SplitDefault) int { return strings.Compare(a.Prefixes[0], b.Prefixes[0]) })
+		case "accept_scope":
+			n, ok := Uint32(v)
+			if !ok || n != 2 {
+				return p, fmt.Errorf("accept_scope must be 2 when specified")
+			}
+			p.AcceptScope = n
 		case "accept":
 			a, ok := v.(map[string]any)
 			if !ok {
@@ -300,6 +307,11 @@ func parsePolicy(m map[string]any) (p DirectPolicy, err error) {
 			}
 		default:
 			return p, fmt.Errorf("unknown key %q", k)
+		}
+	}
+	for _, s := range p.Accept {
+		if strings.HasPrefix(s, "v2-") && p.AcceptScope != 2 {
+			return p, fmt.Errorf("v2 acceptance requires accept_scope = 2")
 		}
 	}
 	return p, nil

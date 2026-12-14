@@ -23,6 +23,8 @@ def plan(index, missing):
         wire.ip(missing, "route", "del", "default", "dev", "a")
     # Each trial has a distinct mark, even after verified cleanup.
     policy = inventory.BASE.replace("0xb701", hex(0xb701 + index))
+    if index == 5:
+        policy = policy.replace("overrides = []", "overrides = []\naccept_scope = 2")
     report = inventory.accept_unknowns(policy)
     assert report["resources"]["mark"] == 0xb701 + index
     expected = ["ambient" if flag == missing else "direct" for flag in ("-4", "-6")]
@@ -101,17 +103,13 @@ def admissions():
     refused(user=dict(user=65533, group=65533, extra_groups=[]))
     refused(user=dict(USER, extra_groups=[65533]))
     refused(broken_status=True)
-    before = inventory.snapshot()
-    # A changed gateway invalidates the plan. M3 must refuse, not reconfigure.
-    wire.ip("route", "add", "default", "via", "192.0.2.3", "dev", "a", "metric", "50")
+    # M4 follows an unambiguous change, but must not guess between equal gateways.
+    wire.ip("route", "append", "default", "via", "192.0.2.3", "dev", "a", "metric", "100")
     try:
-        changed = inventory.snapshot()
         refused()
-        assert inventory.snapshot() == changed
     finally:
-        wire.ip("route", "del", "default", "via", "192.0.2.3", "dev", "a", "metric", "50")
-    assert inventory.snapshot() == before
-    print("PASS unauthorized user, failed reporting and changed gateway refuse without fallback")
+        wire.ip("route", "del", "default", "via", "192.0.2.3", "dev", "a", "metric", "100")
+    print("PASS unauthorized user, failed reporting and ambiguous gateways refuse without fallback")
     foreground()
     detached()
     revoke_pending()
@@ -183,7 +181,7 @@ def service(*args):
             assert proc.returncode == 0 and "retired (issuance retained)" in log
 
 
-def trial(peer, index, missing):
+def configure(index, missing):
     expected = plan(index, missing)
     config = inventory.CONFIG.read_text().split("[policies.guest]\n", 1)[1]
     profile = wire.CONFIG.with_name("guest.toml")
@@ -200,6 +198,11 @@ path = "{wire.PYTHON}"
 policy = "host"
 uids = [65534]
 """)
+    return expected, profile
+
+
+def trial(peer, index, missing):
+    expected, profile = configure(index, missing)
     before = inventory.snapshot()
     if index == 4:
         # A private read-only mount prevents pin-directory creation after

@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 
 type issuanceRecord struct {
 	Version                               int
+	Revision                              uint64
 	Boot, NetworkNamespace, Phase, Intent string
 	UID, GID                              uint32
 	Policy                                config.DirectPolicy
@@ -24,34 +26,69 @@ type issuanceRecord struct {
 	CgroupDev, CgroupInode                uint64
 	PinsDev, PinsInode                    uint64
 	MapID, ProgID, LinkID                 uint32
+	Leases                                []leaseIdentity
+	Generation                            [32]byte
+	Acceptance                            map[string]string
+}
+
+type recordFileID struct {
+	Dev, Ino uint64
+	Changed  unix.Timespec
+}
+
+func decodeIssuance(path string) (issuanceRecord, []byte, recordFileID, error) {
+	var r issuanceRecord
+	b, id, err := readRecordFile(path, recordLimit)
+	if err != nil {
+		return r, nil, id, err
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	d.DisallowUnknownFields()
+	if err = d.Decode(&r); err != nil {
+		return r, nil, id, err
+	}
+	var extra any
+	if d.Decode(&extra) != io.EOF {
+		return r, nil, id, fmt.Errorf("trailing issuance data")
+	}
+	return r, b, id, nil
 }
 
 func (o *owner) verifyRecord() error {
-	b, err := readIssuanceRecord(o.ledgerPath, len(o.lastRecord))
-	if err != nil || !bytes.Equal(b, o.lastRecord) {
+	b, id, err := readRecordFile(o.ledgerPath, len(o.lastRecord))
+	if err != nil || !bytes.Equal(b, o.lastRecord) || id != o.recordFile {
 		return fmt.Errorf("owner record missing or changed: %v", err)
 	}
 	return nil
 }
 
 func readIssuanceRecord(path string, limit int) ([]byte, error) {
+	b, _, err := readRecordFile(path, limit)
+	return b, err
+}
+
+func readRecordFile(path string, limit int) ([]byte, recordFileID, error) {
 	fd, err := config.OpenTrusted(path)
 	if err != nil {
-		return nil, err
+		return nil, recordFileID{}, err
 	}
 	var st unix.Stat_t
 	err = unix.Fstat(fd, &st)
 	if err != nil || st.Mode&0777 != 0600 || st.Nlink != 1 || st.Size <= 0 || st.Size > int64(limit) {
 		unix.Close(fd)
-		return nil, fmt.Errorf("unsafe owner record")
+		return nil, recordFileID{}, fmt.Errorf("unsafe owner record")
 	}
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil || int64(len(b)) != st.Size {
-		return nil, fmt.Errorf("owner record changed while reading")
+	var end, named unix.Stat_t
+	if err != nil || int64(len(b)) != st.Size || unix.Fstat(fd, &end) != nil ||
+		end.Ctim != st.Ctim || end.Size != st.Size || end.Nlink != 1 ||
+		unix.Lstat(path, &named) != nil || named.Dev != st.Dev || named.Ino != st.Ino || named.Ctim != st.Ctim {
+		return nil, recordFileID{}, fmt.Errorf("owner record changed while reading")
 	}
-	return b, nil
+	return b, recordFileID{uint64(st.Dev), st.Ino, st.Ctim}, nil
 }
 
 func (o *owner) issuePath() error {
@@ -70,9 +107,9 @@ func (o *owner) issuePath() error {
 		}
 		b, err := readIssuanceRecord(runtimeDir+"/"+f.Name(), 256*1024)
 		var old issuanceRecord
-		if err != nil || json.Unmarshal(b, &old) != nil || old.Version != 1 || old.Boot != o.ledger.Boot ||
+		if err != nil || json.Unmarshal(b, &old) != nil || old.Version != 1 && old.Version != 2 || old.Boot != o.ledger.Boot ||
 			old.Policy.Mark == 0 || f.Name() != fmt.Sprintf("%s%08x.json", prefix, old.Policy.Mark) ||
-			old.NetworkNamespace == "" || old.Phase != "retired" || len(old.Installed) != 0 {
+			old.NetworkNamespace == "" || old.Phase != "retired" || len(old.Installed) != 0 || len(old.Leases) != 0 {
 			return fmt.Errorf("unretired or uncertain guest issuance; discard guest overlay")
 		}
 	}
@@ -96,6 +133,7 @@ func (o *owner) record(phase, intent string) error {
 		}
 	}
 	o.ledger.Phase, o.ledger.Intent = phase, intent
+	o.ledger.Revision++
 	o.ledger.MapID, o.ledger.ProgID, o.ledger.LinkID = o.classifier.MapID, o.classifier.ProgID, o.classifier.LinkID
 	b := []byte(marshalReport(o.ledger) + "\n")
 	f, err := os.CreateTemp(runtimeDir, ".guest-record-*")
@@ -132,6 +170,13 @@ func (o *owner) record(phase, intent string) error {
 	if err = d.Sync(); err != nil {
 		return err
 	}
-	o.lastRecord = b
-	return nil
+	found, id, err := readRecordFile(o.ledgerPath, len(b))
+	if err != nil || !bytes.Equal(found, b) {
+		return fmt.Errorf("durable record readback mismatch: %v", err)
+	}
+	o.lastRecord, o.recordFile = b, id
+	_, err = o.witness(witnessPacket{Kind: "checkpoint", Checkpoint: checkpoint{
+		Path: o.ledgerPath, Phase: phase, Digest: sha256.Sum256(b), Revision: o.ledger.Revision, File: id,
+	}})
+	return err
 }

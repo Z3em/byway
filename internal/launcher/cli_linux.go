@@ -203,6 +203,8 @@ func Main() {
 	if len(os.Args) > 1 {
 		var fn func() error
 		switch os.Args[1] {
+		case "--internal-owner":
+			fn = runOwnerChild
 		case "--owner":
 			fn = func() error {
 				if len(os.Args) != 3 || os.Args[2] != "guest" {

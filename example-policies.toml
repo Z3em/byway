@@ -7,6 +7,8 @@ mark = 0xb701
 table = 707
 priorities = [17070, 17071, 17072]
 overrides = []
+# To review dynamic-uplink acceptance for the owner, opt in in both files:
+# accept_scope = 2
 
 # Optional exact off-link overrides, e.g. overrides = ["203.0.113.0/24"].
 # Optional split-default declaration (one per family); exact complementary

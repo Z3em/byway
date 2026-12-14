@@ -18,7 +18,9 @@ type RouteObject struct {
 	Kind                           string
 	Table, Priority, Mark, IfIndex uint32
 	Device, Destination, Gateway   string
-	Seen                           row `json:",omitempty"`
+	Seen                           row    `json:",omitempty"`
+	Lease                          string `json:",omitempty"`
+	HopLimit                       uint32 `json:",omitempty"`
 }
 
 func DesiredObjects(p config.DirectPolicy, report Report) (out []RouteObject) {
@@ -27,7 +29,7 @@ func DesiredObjects(p config.DirectPolicy, report Report) (out []RouteObject) {
 			continue
 		}
 		out = append(out, RouteObject{Family: i, Kind: "route", Table: p.Table,
-			IfIndex: report.IfIndex, Device: p.Interface, Gateway: fp.Gateway})
+			IfIndex: report.IfIndex, Device: p.Interface, Gateway: fp.Gateway, HopLimit: fp.HopLimit})
 		prefixes := []string{"0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 224.0.0.0/4 255.255.255.255/32", "::/127 fe80::/10 ff00::/8"}[i]
 		for _, prefix := range strings.Fields(prefixes) {
 			out = append(out, RouteObject{Family: i, Kind: "throw", Table: p.Table, Destination: prefix})
@@ -50,6 +52,10 @@ func appendRTAttr(b []byte, typ uint16, val []byte) []byte {
 }
 
 func (r RouteObject) message(add bool) []byte {
+	return r.routeMessage(add, -1)
+}
+
+func (r RouteObject) routeMessage(add bool, progFD int) []byte {
 	family := []byte{unix.AF_INET, unix.AF_INET6}[r.Family]
 	body := make([]byte, 12)
 	body[0] = family
@@ -88,6 +94,16 @@ func (r RouteObject) message(add bool) []byte {
 		} else {
 			attr(unix.RTA_OIF, r.IfIndex)
 			body = appendRTAttr(body, unix.RTA_GATEWAY, netip.MustParseAddr(r.Gateway).AsSlice())
+			if add && r.HopLimit != 0 {
+				body = appendRTAttr(body, unix.RTA_METRICS, appendRTAttr(nil, unix.RTAX_HOPLIMIT,
+					binary.NativeEndian.AppendUint32(nil, r.HopLimit)))
+			}
+			if add && r.Lease != "" {
+				prog := appendRTAttr(nil, 1, binary.NativeEndian.AppendUint32(nil, uint32(progFD)))
+				prog = appendRTAttr(prog, 2, append([]byte(r.Lease), 0))
+				body = appendRTAttr(body, unix.RTA_ENCAP_TYPE, binary.NativeEndian.AppendUint16(nil, 6))
+				body = appendRTAttr(body, unix.RTA_ENCAP|unix.NLA_F_NESTED, appendRTAttr(nil, 2|unix.NLA_F_NESTED, prog))
+			}
 		}
 	}
 	flags := uint16(unix.NLM_F_REQUEST | unix.NLM_F_ACK)
@@ -103,6 +119,13 @@ func (r RouteObject) message(add bool) []byte {
 }
 
 func (r RouteObject) Mutate(add bool) error {
+	return r.MutateProgram(add, -1)
+}
+
+func (r RouteObject) MutateProgram(add bool, progFD int) error {
+	if add && r.Lease != "" && progFD < 0 {
+		return fmt.Errorf("missing verified route program")
+	}
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
 	if err != nil {
 		return err
@@ -114,7 +137,7 @@ func (r RouteObject) Mutate(add bool) error {
 	if err = unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
 	}
-	if err = unix.Sendto(fd, r.message(add), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	if err = unix.Sendto(fd, r.routeMessage(add, progFD), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return err
 	}
 	b := make([]byte, 4096)
@@ -169,10 +192,31 @@ func (r RouteObject) matches(got row) bool {
 	m, mok := number(got["metric"])
 	flags, _ := got["flags"].([]any)
 	if !tok || t != r.Table || !mok || m != 1 || text(got, "protocol") != "static" ||
-		!hasOnly(got, "type dst table protocol metric scope flags pref gateway dev") ||
+		!hasOnly(got, "type dst table protocol metric scope flags pref gateway dev encap metrics") ||
 		got["flags"] != nil && (flags == nil || len(flags) != 0) ||
 		got["scope"] != nil && text(got, "scope") != "global" ||
 		got["pref"] != nil && (r.Family != 1 || text(got, "pref") != "medium") {
+		return false
+	}
+	if r.HopLimit == 0 {
+		if got["metrics"] != nil {
+			return false
+		}
+	} else {
+		a, ok := got["metrics"].([]any)
+		if !ok || len(a) != 1 || len(object(a[0])) != 1 {
+			return false
+		}
+		h, ok := number(object(a[0])["hoplimit"])
+		if !ok || h != r.HopLimit {
+			return false
+		}
+	}
+	if r.Lease == "" {
+		if got["encap"] != nil {
+			return false
+		}
+	} else if v := object(got["encap"]); len(v) != 2 || text(v, "encap_type") != "bpf" || text(v, "out") != r.Lease {
 		return false
 	}
 	if r.Kind == "throw" {
@@ -187,6 +231,10 @@ func (r RouteObject) matches(got row) bool {
 // Each journaled object must be present exactly once. No object is deducted
 // merely because it occupies a reserved slot or shares a mark.
 func SubtractOwned(e Inventory, rs []RouteObject) (Inventory, []RouteObject, error) {
+	return SubtractLive(e, rs, [2]bool{})
+}
+
+func SubtractLive(e Inventory, rs []RouteObject, deleted [2]bool) (Inventory, []RouteObject, error) {
 	if !e.Stable {
 		return e, nil, fmt.Errorf("unstable routing inventory")
 	}
@@ -197,8 +245,8 @@ func SubtractOwned(e Inventory, rs []RouteObject) (Inventory, []RouteObject, err
 		e.Families[i].Routes = slices.Clone(e.Families[i].Routes)
 		e.Families[i].Rules = slices.Clone(e.Families[i].Rules)
 	}
-	out := slices.Clone(rs)
-	for i, r := range out {
+	out := make([]RouteObject, 0, len(rs))
+	for _, r := range rs {
 		rows := &e.Families[r.Family].Routes
 		if r.rule() {
 			rows = &e.Families[r.Family].Rules
@@ -213,9 +261,19 @@ func SubtractOwned(e Inventory, rs []RouteObject) (Inventory, []RouteObject, err
 			}
 		}
 		if found < 0 {
+			// A deleted route is not adopted or mutated. The caller must
+			// independently verify the vacated reservation and reject any
+			// subsequent foreign addition, even one with the same name.
+			if r.Lease != "" && deleted[r.Family] {
+				continue
+			}
 			return e, nil, fmt.Errorf("missing or changed owned %s (family %d)", r.Kind, r.Family)
 		}
-		out[i].Seen = (*rows)[found]
+		if r.Lease != "" && deleted[r.Family] {
+			return e, nil, fmt.Errorf("owned lease route appeared after witnessed deletion")
+		}
+		r.Seen = (*rows)[found]
+		out = append(out, r)
 		*rows = slices.Delete(*rows, found, found+1)
 	}
 	return e, out, nil
@@ -274,9 +332,6 @@ func CheckForeign(p config.DirectPolicy, e Inventory) error {
 				return fmt.Errorf("invalid routing table evidence")
 			}
 			if t == 254 {
-				if text(r, "dev") == p.Interface && defaultRoute(r, i) && r["expires"] != nil {
-					return fmt.Errorf("expiring uplink routes unsupported")
-				}
 				continue
 			}
 			if t == 255 {

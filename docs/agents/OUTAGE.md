@@ -1,6 +1,6 @@
 # M4 investigation — forwarding while the policy owner is absent
 
-**Option B approved for M4, not implemented.** See the
+**Option B implemented for the disposable guest.** See the
 [lease contract](ARCHITECTURE.md#policy-manager-failure).
 Restarting the owner cannot prevent stale forwarding
 between a network change and successful reconciliation. A live `main`
@@ -183,7 +183,36 @@ Keep deadlines isolated across replacements. Stop admissions on uncertainty,
 withdraw invalid selectors when possible and reconcile before resuming.
 An expired lease is not proof of withdrawal, cleanup or ownership.
 
-Still unverified: reliable renewal under load, actual suspend/resume,
-RA changes during renewal, offloads and rerouting, complete hook coverage,
-interaction with foreign verdicts, trusted route-to-program readback,
-owner failure/restart in an integrated binary and hardware behavior.
+## Integrated M4 results
+
+On Ubuntu 26.04, kernel `7.0.0-14-generic`, the [normal guest suite](../../tests/guest/README.md)
+passed 63 checks with CGO enabled and disabled. Three more fresh overlays
+per build confirmed refusal after missing or corrupt records and supervisor
+death. No harness-supplied checkpoint or recovery authority was used.
+
+- With the broker down, peer ingress counters distinguished two reachable
+  gateways. Fresh sockets followed address changes. Real RAs extended,
+  shortened, expired, returned and withdrew. A negative remaining lifetime
+  can persist in dumps before garbage collection; do not infer absence.
+- Killing the worker while its supervisor was stopped left direct defaults
+  installed. Fresh, retained connected, unconnected and delayed-first UDP
+  failed with `EPERM` across IPv4, IPv6 and mapped IPv4 after expiry.
+  Resuming supervision reconciled the changed network and reopened admission.
+  Guest memory suspend advanced boot time by an additional 3.98 and 3.52 s.
+  Delayed witness responses stopped forwarding. Removing both deadline
+  entries stopped it even before the earlier deadline; restoration used fresh
+  generations. Exact comparison boundaries are unit-tested, not inferred
+  from wall-clock scheduling.
+- Device unregister can flush IPv4 routes without an individual route
+  deletion notice. The supervisor retains deletion of the selected ifindex;
+  verified vacancy is still mandatory. A same-name veth with a new index
+  restored service. The dynamic scope excludes its stock local IPv6
+  multicast entry, whose position changes on recreation.
+- Raw dumps contained the LWT name only. The supervisor witnesses exclusive
+  installation, notifications and checkpoint identity; names alone cannot
+  establish ownership. This depends on the exclusive reservation documented
+  in the [README](../../README.md#what-happens-if-the-network-changes-or-the-policy-owner-stops).
+
+Queued delivery and established TCP expiry were measured in the earlier
+laboratory, not repeated in this suite. Hardware roaming, sustained load,
+offload and rerouting coverage, and desktop VPN compatibility remain unverified.
