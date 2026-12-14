@@ -94,7 +94,94 @@ RA evidence explicitly. See also the [copied-deadline trial](POLICY-ROUTING.md#w
    for both families and previously marked sockets. A positive lease can
    be stale immediately after renewal. Restart alone provides no bound.
 
-Neither option is implemented. No bound was measured or guaranteed.
+Neither option is implemented in Byway. The initial outage trials did not
+measure a bound.
 These results rule out the tested general solutions, not all Linux
 mechanisms. TCP, physical device replacement, equal-cost paths, real
-provider behavior, owner recovery and outage-time enforcement remain open.
+provider behavior, owner recovery and outage-time enforcement were outside
+the initial trials.
+
+## Option B — route-local deadlines
+
+**Investigation, not a policy change.** See `dev-lease` at `fdc5714`,
+`git show fdc5714:experiments/lease/README.md`. Six fresh offline guests
+on the same Ubuntu kernel tested `LWT_OUT` and `LWT_XMIT`, each with
+250, 500 and 1000 ms deadlines. Initial-namespace network inventories
+matched. The synthetic routing tables and manually marked sockets isolate
+the mechanism; the production owner, broker and classifier were not
+modified. The short-lived publisher exited before gateway replacement.
+
+### Native expiration
+
+Twice, `ip` accepted `expires 7` on both defaults. After eight seconds
+IPv4 still selected the original hop and all four marked UDP cases reached
+it. No expiry was shown for IPv4. IPv6 still displayed an expired entry
+but fresh lookups selected WireGuard. Fresh connected and unconnected
+and retained unconnected UDP used the tunnel; retained connected IPv6
+timed out. Command success and dump presence alone proved neither
+enforcement nor usable lifetime.
+
+### Kernel deadline on the direct default
+
+The test attached a BPF check only to synthetic direct routes. A regular
+hash entry held an absolute boot-time deadline. No entry or a check at
+or after expiry returned `BPF_DROP`; otherwise the packet continued
+normally. Both hooks supported `bpf_ktime_get_boot_ns` in this guest.
+An initial lease was extended before expiry. The last update then set a
+test deadline, and the fixture replaced the live gateways about 2 ms
+after the start of this final lease. No process had to run at expiry.
+
+| Hook | Lease ms | Last pass relative to deadline (ms) | First drop (ms) | Old-hop IPv4 burst arrivals |
+|---|---:|---:|---:|---:|
+| OUT | 250 | -1.52 | +1.57 | 79 |
+| OUT | 500 | -0.63 | +2.47 | 160 |
+| OUT | 1000 | -1.63 | +1.47 | 321 |
+| XMIT | 250 | -0.35 | +2.75 | 79 |
+| XMIT | 500 | -1.96 | +1.15 | 159 |
+| XMIT | 1000 | -2.21 | +0.91 | 321 |
+
+The boundary sender sampled about every 3 ms. These are sample times,
+not timer latency. Stale traffic continued almost the full lease. Peer
+counts matched admitted burst packets. No sampled late check passed.
+
+- **90/90 post-expiry probes dropped:** across six trials, each tested
+  fresh, retained connected, retained unconnected and delayed-first-use
+  UDP plus fresh TCP over IPv4, IPv6 and mapped IPv4. UDP reported
+  `EPERM`; TCP connect timed out within the 120 ms observation window.
+  Separate established TCP tests also showed drops and no new peer data.
+- The expired default remained selected. There was **no automatic ambient
+  retry**. Ordinary WireGuard and marked connected-LAN probes still worked.
+- A new mark, route, program and independent deadline reached the new
+  gateway (nine probes per trial). Renewing that separate generation did
+  not restore delivery on the old connected UDP sockets. This is not a
+  test of live switch publication or production crash recovery.
+- **12/12 deliberately queued packets arrived late.** Separate IPv4 and
+  IPv6 packets passed before expiry and waited for neighbor resolution.
+  Supplying their MACs 317–323 ms after expiry yielded peer ingress and
+  replies with zero further passes. Neither hook bounded wire time. That
+  delay was chosen by the test and is not an upper bound.
+
+Two quiet-guest runs of 30 normal `--plan guest` invocations had median
+wall times of 11.4 and 11.7 ms (overall range 10.4–14.4 ms). This measures
+neither a complete ownership/renewal cycle nor desktop load or CPU usage.
+
+### What would need approval
+
+One possible contract is a maximum **age of supporting evidence at the
+route check**, with delivery failure after expiry and an exception for
+packets already past the check. It is not a bound on physical transmission
+or on how long a stale installed route can affect source selection.
+The original continuous-freshness requirement has not been relaxed.
+
+If pursuing this, anchor each deadline to the earliest supporting sample,
+not completion of a slow scan. Cap it at known upstream validity. Do not
+renew ambiguous, conflicting, partially verified or superseded state.
+Keep deadlines isolated across replacements. Stop admissions on uncertainty,
+withdraw invalid selectors when possible and reconcile before resuming.
+An expired lease is not proof of withdrawal, cleanup or ownership.
+
+Still unverified: reliable renewal under load, actual suspend/resume,
+RA changes during renewal, offloads and rerouting, complete hook coverage,
+interaction with foreign verdicts, trusted route-to-program readback,
+owner failure/restart in an integrated binary and hardware behavior.
+No particular duration, drop behavior or enforcement point is approved.

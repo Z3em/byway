@@ -144,7 +144,10 @@ and after restart. Inject partial setup failures and compare inventories.
 reproduced stale next-hop use with the normal M3 binary and tested
 alternative lookups. No tested option met both arbitrary uplink selection
 and continuous freshness without another source of authoritative routes.
-No stale interval or new configuration prerequisite has been approved.
+The [lease trials](OUTAGE.md#option-b--route-local-deadlines) bounded
+authorization at a kernel hook, not delivery of already queued packets.
+No stale interval, expiry-time drop or new configuration prerequisite has
+been approved.
 
 Reconcile on startup, kernel notifications and periodic rescans. Follow
 gateway and source changes without pinning addresses. Handle device
