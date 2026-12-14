@@ -69,10 +69,14 @@ reconstruct the record or attempt to reclaim the remaining objects.
 
 `switch.py` runs dual-stack and IPv4-only replacement trials, then forces
 prepublication failure and incomplete retirement with private bind mounts.
-The interruption trial observes publication through the pinned classifier
-map, kills only the supervised worker and checks the surviving application's
-traffic. It does not supply recovery data. Read the recorded phase to tell
-which checkpoint was actually interrupted. For the destructive ownership
+Interruption trials require a prepared checkpoint, check the pinned mark on
+each side of publication and kill only the supervised worker. Leases must
+expire before recovery; no authority comes from the harness. A missed timing
+window fails the trial rather than counting a different checkpoint.
+`direct.py coexist` checks early and late destination rules, masked readers,
+packet-mark writers and verdicts, a more-specific VPN path, local output
+drop counters, duplicate services and fresh-mark restarts.
+For the destructive ownership
 test use another **fresh overlay** and discard it afterward:
 
 ```sh

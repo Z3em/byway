@@ -2,16 +2,35 @@
 
 Byway is an unprivileged Linux launcher for administrator-configured
 applications. `host` uses the caller's ambient networking and does not
-change network settings. The `direct` policy is for disposable guest
-testing only and requires two independent administrator processes.
+change network settings. `direct` selects an uplink for new sockets of
+managed apps without changing the default for other apps.
+
+**Release candidate: disposable Linux amd64 guests only.** `direct` needs
+an independently running owner and broker. Use a fresh guest overlay.
+Desktop activation and migration are not supported.
 Legacy configurations are rejected, not translated or silently downgraded.
 
 ## Build and configure
 
-Build the ordinary executable with `go build .` (Go 1.23 or later).
+Build reviewed source with Go 1.23 or later: `go build -o byway .`.
+For an offline guest, a matching Linux amd64 builder can instead use
+`CGO_ENABLED=0 go build -o byway .`. Transfer the binary on trusted
+read-only media. For a fresh guest with no existing Byway installation,
+as root in that guest:
+
+```sh
+install -o root -g root -m 0755 /mnt/byway /usr/local/bin/byway
+install -d -o root -g root -m 0755 /etc/byway
+```
+
+Install the reviewed `config.toml` root-owned with mode `0644`; use `0600`
+for the administrator-only `policies.toml` and `guest.toml` when needed.
+The [automated guest checks](tests/guest/README.md) instead require a clean
+overlay **without** these files and run the binary directly from the media.
+
 Linux must support `no_new_privs` and `close_range` with `CLOSE_RANGE_CLOEXEC`
-(Linux 5.11 or later for `host`; a backport can also suffice). There is no
-installer. Run app launches as the intended non-root user, without sudo
+(Linux 5.11 or later for `host`; a backport can also suffice).
+Run app launches as the intended non-root user, without sudo
 or any set-ID or file capabilities on Byway itself.
 
 An administrator supplies `/etc/byway/config.toml`:
@@ -203,8 +222,10 @@ support LWT output BPF and its boot-time clock helper. The owner stages marked
 `main`-without-default and direct selectors only for ready families and
 leaves the other family ambient.
 
-As root in the target network namespace, run `byway --owner guest` and
-wait for `byway: owner guest ready`, then independently run `byway --broker`
+As root in the target network namespace, run `byway --owner guest` in a
+supervised foreground terminal and wait for `byway: owner guest ready`.
+Keep this owner alive; it supervises its worker. In a separate
+administrator-controlled terminal run `byway --broker`
 and wait for `byway: broker ready`. The owner records issuance in
 `/run/byway`, which must not be deleted or reset within the guest boot.
 A retired mark cannot be reused. A later guest trial in the same boot
@@ -228,6 +249,32 @@ does not touch networking. A non-quiescent or uncertain owner shutdown
 does not authorize cleanup or adoption; discard the guest overlay, not
 the ledger. No cold adoption, desktop trial, or forced `host` fallback is
 supported.
+
+### Manual upgrade, rollback, and removal
+
+There is no installer or automatic upgrade. For a fresh guest trial, build
+and install the reviewed binary manually at a root-owned, non-writable path.
+Keep prior files outside the guest if needed; do not overwrite a live binary.
+Stop the broker, quiesce direct applications, then stop the owner and verify
+the retirement message and successful exit before replacing files. Start the
+new owner and broker as above and confirm readiness and `byway --status guest`
+before launching apps. A readiness line or process listing alone does not
+prove the active kernel policy.
+
+If verification fails, stop new launches. Restore prior files only after
+verified shutdown, then repeat startup and status checks. Restoring code is
+not kernel rollback. If shutdown, ownership, or status is uncertain, do not
+remove `/run/byway`, pins, routes, rules, or records; discard the guest
+overlay. For removal, require verified quiescence and owner retirement first,
+then remove manually installed files. This does not authorize cleanup of
+uncertain kernel state.
+
+Foreground `direct` launch returns the application's exit status (128 plus
+signal on signal exit); launch failures return 125. A status or switch failure may
+still report a verified selection or incomplete cleanup. Interpret the JSON
+`verified`, `selection`, `cleanup`, `outcome`, and `error` fields; exit status
+alone does not establish whether publication occurred. Refusals are
+fail-closed: do not guess, force `host`, or clean unverified objects.
 
 ### Switching the guest policy
 
@@ -264,7 +311,10 @@ byway --switch guest a2
 
 These commands use authenticated peers on the protected owner socket. They
 report a JSON object with `selection`, `verified`, `cleanup`, `outcome`,
-`report` (when verified), and an `error` on failure. A nonzero switch
+`report` (when verified), and an `error` on failure. Exit 0 means verified
+without a reported error, 1 means an error or unverified state, and 125
+means the command itself failed (for example authorization or usage).
+If the reply is lost, check `--status guest` before acting. A nonzero switch
 exit can still report a verified selection: a refusal can preserve the
 old policy, or publication can succeed with `cleanup: "incomplete"`.
 The owner retries verified cleanup before that slot can be reused.

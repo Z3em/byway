@@ -1,6 +1,6 @@
 # Byway implementation plan — v2
 
-**M1–M5 implemented and guest-tested; M6 remains planned.** [Architecture v4](ARCHITECTURE.md)
+**M1–M6 implemented and guest-tested. Desktop activation is separate.** [Architecture v4](ARCHITECTURE.md)
 defines behavior. This updates [plan v1](archive/IMPLEMENTATION-v1.md)
 with M4's approved outage limits. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
@@ -208,6 +208,29 @@ incomplete cleanup and uncertain ownership. Compare status with actual
 kernel state and traffic. Verify ordinary traffic and unaffected policies.
 
 ## M6 — Release candidate, not desktop activation
+
+**Result:** On Ubuntu 26.04 LTS amd64, kernel `7.0.0-14-generic`,
+the [guest runner](../../tests/guest/README.md) passed 95 checks per build
+(CGO enabled and disabled, including RTC suspend). Four additional fresh
+overlays per build verified refusal on missing, corrupt and replaced records
+and on supervisor loss. No virtual NIC was attached. Both regular suites
+verified unchanged surrounding rules, routes, nftables and Byway pin/cgroup
+names. Unit, race, vet, build and module checks passed.
+
+The normal owner rejected early and late destination rules, masked readers
+in both families, unconditional packet-mark writers and mark-dependent
+output denials. A more-specific main-table VPN route remained effective.
+Guest output counters increased on denied probes without peer ingress.
+Duplicate service starts refused; two fresh-mark lifecycles retired cleanly.
+A separate manual guest smoke test installed `66ff544`, verified direct
+and host paths, then upgraded after retirement, repeated those checks and
+removed installed files while retaining both boot records. See the
+[operator instructions](../../README.md#manual-upgrade-rollback-and-removal).
+
+Scope is the tested disposable guest, not a packaged desktop release.
+No historical state was imported. Hardware roaming, real desktop VPN
+compatibility, sustained load and offload coverage remain unverified.
+For rollback use a fresh overlay and the M5 baseline `66ff544`.
 
 Run the complete normal-binary guest test from a clean overlay, including
 the coexistence counterexamples, supervisor loss, repeated startup and

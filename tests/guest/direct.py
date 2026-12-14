@@ -183,12 +183,16 @@ def service(*args):
 
 def configure(index, missing):
     expected = plan(index, missing)
+    return expected, write_profile()
+
+
+def write_profile():
     config = inventory.CONFIG.read_text().split("[policies.guest]\n", 1)[1]
     profile = wire.CONFIG.with_name("guest.toml")
     profile.write_text("version = 1\nreserved = true\nuid = 65534\ngid = 65534\n"
                        + config.replace("overrides = []", "").replace("[policies.guest.accept]", "[accept]"))
     configure_apps()
-    return expected, profile
+    return profile
 
 
 def configure_apps():
@@ -266,8 +270,96 @@ def exercise(peer, missing, expected):
             foreground()
 
 
+def refused_service(*args):
+    before = inventory.snapshot()
+    result = subprocess.run([wire.BINARY, *args], capture_output=True, timeout=5)
+    assert result.returncode == 125 and not result.stdout, result
+    assert before == inventory.snapshot(), result
+    return result.stderr
+
+
+def coexist(peer):
+    # These are disposable guest policies, not modifications to a real VPN.
+    policy = inventory.BASE.replace("0xb701", "0xb781")
+
+    def reject(issue=None):
+        report = inventory.accept_unknowns(policy, refused=issue is not None)
+        if issue:
+            assert inventory.issues(report)[issue]["kind"] == "conflict", report
+        write_profile()
+        refused_service("--owner", "guest")
+        for root in ("/sys/fs/cgroup", "/sys/fs/bpf"):
+            assert not (Path(root) / "byway-guest").exists()
+        assert not list(Path("/run/byway").glob("issued-*-0000b781.json"))
+
+    for flag, family, public in zip(("-4", "-6"), ("ipv4", "ipv6"), wire.PUBLIC):
+        for priority in ("10000", "30000"):
+            args = ("pref", priority, "to", public, "table", "51820")
+            wire.ip(flag, "rule", "add", *args)
+            reject()
+            wire.ip(flag, "rule", "del", *args)
+        args = ("pref", "30000", "fwmark", "0xb700/0xff00", "table", "main")
+        wire.ip(flag, "rule", "add", *args)
+        reject(family + ".mark-reader")
+        wire.ip(flag, "rule", "del", *args)
+    print("PASS owner refuses early/late destination rules and masked readers in both families")
+
+    def output(rule):
+        wire.cmd("nft", "-f", "-", data=f"""table inet fixture {{
+ chain out {{
+  type filter hook output priority 0; policy accept;
+  {rule}
+ }}
+}}
+""")
+
+    for rule, issue in (("meta mark set 99", "packet-writer-overlap"),
+                        ("meta mark set 0xb781", "packet-writer-claims-mark"),
+                        ("meta mark & 0xff00 == 0xb700 drop", "packet-mark-denial"),
+                        ("meta mark 0 drop", "packet-mark-denial")):
+        output(rule)
+        reject(issue)
+        wire.cmd("nft", "delete", "table", "inet", "fixture")
+    print("PASS packet writers and mark-dependent verdicts block startup despite opt-in")
+
+    for flag, public in zip(("-4", "-6"), wire.PUBLIC):
+        wire.ip(flag, "route", "add", public, "dev", "wg0")
+    output(f"udp dport {wire.DENIED} counter drop\n  tcp dport {wire.DENIED} counter drop")
+    def drops():
+        rows = json.loads(wire.cmd("nft", "-j", "list", "chain", "inet", "fixture", "out"))["nftables"]
+        return sum(expr["counter"]["packets"] for row in rows
+                   for expr in row.get("rule", {}).get("expr", []) if "counter" in expr)
+
+    baseline = inventory.snapshot()
+    for index in (128, 129):
+        configure(index, "")
+        with service("--owner", "guest"), service("--broker"):
+            refused_service("--owner", "guest")
+            refused_service("--broker")
+            for name in (None, "direct"):
+                with wire.application(name) as (app, _):
+                    for family in wire.FAMILIES:
+                        for mode in ("first", "tcp"):
+                            wire.check(peer, app, family, mode, wire.PUBLIC, "wg0")
+                            before = wire.counters(peer)
+                            denied = drops()
+                            result = wire.request(app, family, mode,
+                                                  wire.endpoint(wire.PUBLIC, family, wire.DENIED))
+                            assert result in ("EPERM", "timeout") and wire.counters(peer) == before, result
+                            assert drops() > denied
+        assert inventory.snapshot() == baseline
+        assert b"already issued" in refused_service("--owner", "guest")
+    print("PASS specific VPN routes and guest output drops survive duplicate starts and two clean lifecycles")
+    for path in (wire.CONFIG, inventory.CONFIG, wire.CONFIG.with_name("guest.toml")):
+        path.unlink()
+    wire.CONFIG.parent.rmdir()
+
+
 if __name__ == "__main__":
-    index = int(sys.argv[1])
     with wire.network() as peer:
         wire.CONFIG.parent.mkdir()
-        trial(peer, index, ("", "-4", "-6", "", "")[index])
+        if sys.argv[1] == "coexist":
+            coexist(peer)
+        else:
+            index = int(sys.argv[1])
+            trial(peer, index, ("", "-4", "-6", "", "")[index])

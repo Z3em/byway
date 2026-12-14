@@ -214,7 +214,7 @@ func (o *owner) prepare(ctx context.Context) error {
 	initial, _ := o.selection(o.g.Initial)
 	p := planGeneration(routeGeneration{Policy: o.g.Policy, Selection: initial.Name}, e)
 	if p.Decision != "propose" && !p.CanWaitForUplink() {
-		return fmt.Errorf("guest planner refused; review `byway --plan guest`")
+		return fmt.Errorf("guest planner refused; review `byway --plan %s`", p.Policy)
 	}
 	o.ledger = issuanceRecord{Version: 2, Boot: e.Boot, NetworkNamespace: e.Namespace, UID: o.g.UID, GID: o.g.GID,
 		routeGeneration: routeGeneration{Policy: o.g.Policy, Acceptance: o.g.Policy.Accept, Selection: initial.Name, Slot: initial.Slot}}

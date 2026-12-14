@@ -224,6 +224,18 @@ def exercise(peer, marks, single):
 
 
 def faults(peer, marks):
+    reviewed = inventory.CONFIG.read_text()
+    try:
+        # A nonempty review with one missing assumption is valid syntax,
+        # but insufficient authority to start the named policy.
+        lines = reviewed.splitlines(keepends=True)
+        lines.pop(next(i for i, line in enumerate(lines) if line.startswith('"socket-writers"')))
+        inventory.CONFIG.write_text("".join(lines))
+        refusal = direct.refused_service("--owner", "guest")
+        assert b"byway --plan a1" in refusal, refusal
+    finally:
+        inventory.CONFIG.write_text(reviewed)
+    print("PASS unreviewed selection refuses before issuance and identifies the named plan")
     with direct.service("--owner", "guest"), direct.service("--broker"), \
             wire.application("direct") as (app, _):
         baseline = inventory.snapshot()
