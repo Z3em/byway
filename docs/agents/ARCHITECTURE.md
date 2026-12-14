@@ -1,8 +1,9 @@
 # Byway architecture — v3
 
-**Implemented on `dev`: M1 `host` launch and M2 read-only planning.**
-In M1 the caller's unprivileged CLI handles launch directly. The broker
-and policy owner below describe future `direct` functionality.
+**Implemented on `dev`: M1 `host`, M2 planning and M3 fixed `direct` in a disposable guest.**
+The unprivileged CLI handles `host` directly. M3 separates the broker
+and owner but does not yet reconcile live routes, recover the owner or
+switch uplinks. See the [milestone results](IMPLEMENTATION.md).
 This revision resolves three product questions from [v2](archive/ARCHITECTURE-v2.md):
 administrator acceptance of compatibility uncertainty, destination overrides
 and supervised recovery. Where these decisions differ from the

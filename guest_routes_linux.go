@@ -1,0 +1,304 @@
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+type guestRoute struct {
+	Family                         int
+	Kind                           string
+	Table, Priority, Mark, IfIndex uint32
+	Device, Destination, Gateway   string
+	Seen                           row `json:",omitempty"`
+}
+
+func desiredGuestRoutes(p directPolicy, report planReport) (out []guestRoute) {
+	for i, fp := range report.Families {
+		if fp.Effective != "direct" {
+			continue
+		}
+		out = append(out, guestRoute{Family: i, Kind: "route", Table: p.Table,
+			IfIndex: report.IfIndex, Device: p.Interface, Gateway: fp.Gateway})
+		prefixes := []string{"0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 224.0.0.0/4 255.255.255.255/32", "::/127 fe80::/10 ff00::/8"}[i]
+		for _, prefix := range strings.Fields(prefixes) {
+			out = append(out, guestRoute{Family: i, Kind: "throw", Table: p.Table, Destination: prefix})
+		}
+		out = append(out, guestRoute{Family: i, Kind: "exception", Table: 254, Priority: p.Priorities[0], Mark: p.Mark},
+			guestRoute{Family: i, Kind: "selector", Table: p.Table, Priority: p.Priorities[1], Mark: p.Mark})
+	}
+	return
+}
+
+func (r guestRoute) rule() bool { return r.Kind == "exception" || r.Kind == "selector" }
+
+func appendRTAttr(b []byte, typ uint16, val []byte) []byte {
+	l := 4 + len(val)
+	align := (l + 3) &^ 3
+	b = binary.NativeEndian.AppendUint16(b, uint16(l))
+	b = binary.NativeEndian.AppendUint16(b, typ)
+	b = append(b, val...)
+	return append(b, make([]byte, align-l)...)
+}
+
+func (r guestRoute) message(add bool) []byte {
+	family := []byte{unix.AF_INET, unix.AF_INET6}[r.Family]
+	body := make([]byte, 12)
+	body[0] = family
+	typ := uint16(unix.RTM_NEWROUTE)
+	if !add {
+		typ = unix.RTM_DELROUTE
+	}
+	attr := func(typ uint16, value uint32) {
+		body = appendRTAttr(body, typ, binary.NativeEndian.AppendUint32(nil, value))
+	}
+	if r.Table <= 255 {
+		body[4] = byte(r.Table)
+	}
+	if r.rule() {
+		typ = unix.RTM_NEWRULE
+		if !add {
+			typ = unix.RTM_DELRULE
+		}
+		body[7] = unix.FR_ACT_TO_TBL
+		attr(unix.FRA_TABLE, r.Table)
+		attr(unix.FRA_PRIORITY, r.Priority)
+		attr(unix.FRA_FWMARK, r.Mark)
+		attr(unix.FRA_FWMASK, ^uint32(0))
+		if r.Kind == "exception" {
+			attr(unix.FRA_SUPPRESS_PREFIXLEN, 0)
+		}
+	} else {
+		body[5], body[7] = unix.RTPROT_STATIC, unix.RTN_UNICAST
+		attr(unix.RTA_TABLE, r.Table)
+		attr(unix.RTA_PRIORITY, 1)
+		if r.Kind == "throw" {
+			body[7] = unix.RTN_THROW
+			p := netip.MustParsePrefix(r.Destination)
+			body[1] = byte(p.Bits())
+			body = appendRTAttr(body, unix.RTA_DST, p.Addr().AsSlice())
+		} else {
+			attr(unix.RTA_OIF, r.IfIndex)
+			body = appendRTAttr(body, unix.RTA_GATEWAY, netip.MustParseAddr(r.Gateway).AsSlice())
+		}
+	}
+	flags := uint16(unix.NLM_F_REQUEST | unix.NLM_F_ACK)
+	if add {
+		flags |= unix.NLM_F_CREATE | unix.NLM_F_EXCL
+	}
+	b := binary.NativeEndian.AppendUint32(nil, uint32(16+len(body)))
+	b = binary.NativeEndian.AppendUint16(b, typ)
+	b = binary.NativeEndian.AppendUint16(b, flags)
+	b = binary.NativeEndian.AppendUint32(b, 1)
+	b = binary.NativeEndian.AppendUint32(b, 0)
+	return append(b, body...)
+}
+
+func (r guestRoute) mutate(add bool) error {
+	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_ROUTE)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 2}); err != nil {
+		return err
+	}
+	if err = unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return err
+	}
+	if err = unix.Sendto(fd, r.message(add), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return err
+	}
+	b := make([]byte, 4096)
+	n, from, err := unix.Recvfrom(fd, b, 0)
+	if err != nil {
+		return err
+	}
+	src, ok := from.(*unix.SockaddrNetlink)
+	if !ok || src.Pid != 0 || n < 20 || binary.NativeEndian.Uint32(b) < 20 || binary.NativeEndian.Uint32(b) > uint32(n) ||
+		binary.NativeEndian.Uint16(b[4:]) != unix.NLMSG_ERROR || binary.NativeEndian.Uint32(b[8:]) != 1 {
+		return fmt.Errorf("unverified routing acknowledgement")
+	}
+	if code := int32(binary.NativeEndian.Uint32(b[16:])); code != 0 {
+		return unix.Errno(-code)
+	}
+	return nil
+}
+
+func markMatch(r row) (uint32, uint32, bool) {
+	m, ok := number(r["fwmark"])
+	if r["fwmask"] == nil {
+		if left, right, yes := strings.Cut(text(r, "fwmark"), "/"); yes {
+			a, aa := number(left)
+			b, bb := number(right)
+			return a, b, aa && bb
+		}
+		return m, ^uint32(0), ok
+	}
+	mask, mok := number(r["fwmask"])
+	return m, mask, ok && mok
+}
+
+func (r guestRoute) matches(got row) bool {
+	if r.Seen != nil {
+		return safeJSON(r.Seen) == safeJSON(got)
+	}
+	if r.rule() {
+		t, tok := tableID(got["table"])
+		p, pok := number(got["priority"])
+		m, mask, mok := markMatch(got)
+		if !tok || t != r.Table || !pok || p != r.Priority || !mok || m != r.Mark || mask != ^uint32(0) ||
+			text(got, "src") != "all" || !hasOnly(got, "priority src table fwmark fwmask suppress_prefixlength") {
+			return false
+		}
+		if r.Kind == "exception" {
+			n, ok := number(got["suppress_prefixlength"])
+			return ok && n == 0
+		}
+		return got["suppress_prefixlength"] == nil
+	}
+	t, tok := routeTable(got)
+	m, mok := number(got["metric"])
+	flags, _ := got["flags"].([]any)
+	if !tok || t != r.Table || !mok || m != 1 || text(got, "protocol") != "static" ||
+		!hasOnly(got, "type dst table protocol metric scope flags pref gateway dev") ||
+		got["flags"] != nil && (flags == nil || len(flags) != 0) ||
+		got["scope"] != nil && text(got, "scope") != "global" ||
+		got["pref"] != nil && (r.Family != 1 || text(got, "pref") != "medium") {
+		return false
+	}
+	if r.Kind == "throw" {
+		p, ok := routePrefix(got, r.Family)
+		return ok && p.String() == r.Destination && routeKind(got) == "throw" && got["gateway"] == nil &&
+			(got["dev"] == nil || r.Family == 1 && got["dev"] == "lo")
+	}
+	return routeKind(got) == "unicast" && defaultRoute(got, r.Family) && text(got, "dev") == r.Device &&
+		text(got, "gateway") == r.Gateway
+}
+
+// Each journaled object must be present exactly once. No object is deducted
+// merely because it occupies a reserved slot or shares a mark.
+func subtractGuest(e inventory, rs []guestRoute) (inventory, []guestRoute, error) {
+	if !e.Stable {
+		return e, nil, fmt.Errorf("unstable routing inventory")
+	}
+	for i := range e.Families {
+		if e.Families[i].Routes == nil || e.Families[i].Rules == nil {
+			return e, nil, fmt.Errorf("missing routing inventory")
+		}
+		e.Families[i].Routes = slices.Clone(e.Families[i].Routes)
+		e.Families[i].Rules = slices.Clone(e.Families[i].Rules)
+	}
+	out := slices.Clone(rs)
+	for i, r := range out {
+		rows := &e.Families[r.Family].Routes
+		if r.rule() {
+			rows = &e.Families[r.Family].Rules
+		}
+		found := -1
+		for j, row := range *rows {
+			if r.matches(row) {
+				if found >= 0 {
+					return e, nil, fmt.Errorf("ambiguous %s inventory", r.Kind)
+				}
+				found = j
+			}
+		}
+		if found < 0 {
+			return e, nil, fmt.Errorf("missing or changed owned %s (family %d)", r.Kind, r.Family)
+		}
+		out[i].Seen = (*rows)[found]
+		*rows = slices.Delete(*rows, found, found+1)
+	}
+	return e, out, nil
+}
+
+// M3 does not interpret general policy routing. Bound the forwarding shapes
+// more narrowly than the read-only planner: stock and the late WireGuard
+// default-only rule pair. No other forwarding table may hide specifics.
+func fixedForeign(p directPolicy, e inventory) error {
+	for i, f := range e.Families {
+		var tunnel uint32
+		var suppressPriority, tunnelPriority uint32
+		var suppress, selectTunnel int
+		stockSeen := map[uint32]bool{}
+		for _, r := range f.Rules {
+			t, tok := tableID(r["table"])
+			pr, ok := number(r["priority"])
+			if !ok || !tok || text(r, "src") != "all" {
+				return fmt.Errorf("unsupported foreign rule")
+			}
+			if hasOnly(r, "priority src table protocol") &&
+				(pr == 0 && t == 255 || pr == 32766 && t == 254 || pr == 32767 && t == 253) {
+				if stockSeen[pr] {
+					return fmt.Errorf("duplicate stock lookup")
+				}
+				stockSeen[pr] = true
+				continue
+			}
+			if pr <= p.Priorities[2] || pr >= 32766 {
+				return fmt.Errorf("unsupported foreign priority")
+			}
+			if n, ok := number(r["suppress_prefixlength"]); ok && n == 0 && t == 254 &&
+				hasOnly(r, "priority src table protocol suppress_prefixlength") {
+				suppress++
+				suppressPriority = pr
+				continue
+			}
+			m, mask, mok := markMatch(r)
+			if m != 0 && m != p.Mark && mok && mask == ^uint32(0) && m == t && usableTable(t) &&
+				truth(r["not"]) && hasOnly(r, "priority src table protocol fwmark fwmask not") {
+				selectTunnel++
+				tunnel = t
+				tunnelPriority = pr
+				continue
+			}
+			return fmt.Errorf("unsupported foreign forwarding rule")
+		}
+		if !stockSeen[0] || !stockSeen[32766] || suppress != selectTunnel || suppress > 1 ||
+			suppress == 1 && suppressPriority >= tunnelPriority {
+			return fmt.Errorf("unsupported foreign forwarding pair")
+		}
+		count := 0
+		for _, r := range f.Routes {
+			t, ok := routeTable(r)
+			if !ok {
+				return fmt.Errorf("invalid routing table evidence")
+			}
+			if t == 254 {
+				if text(r, "dev") == p.Interface && defaultRoute(r, i) && r["expires"] != nil {
+					return fmt.Errorf("expiring uplink routes unsupported")
+				}
+				continue
+			}
+			if t == 255 {
+				continue
+			}
+			if t != tunnel || tunnel == 0 || !defaultRoute(r, i) || !plainRoute(r) || r["gateway"] != nil {
+				return fmt.Errorf("unsupported foreign forwarding table")
+			}
+			link, _ := findUplink(e.Links, text(r, "dev"))
+			if text(object(link["linkinfo"]), "info_kind") != "wireguard" {
+				return fmt.Errorf("foreign default is not WireGuard")
+			}
+			count++
+		}
+		if selectTunnel != count {
+			return fmt.Errorf("foreign tunnel default is missing or ambiguous")
+		}
+	}
+	return nil
+}
+
+func routeError(action string, r guestRoute, err error) error {
+	if errors.Is(err, unix.EEXIST) {
+		return fmt.Errorf("%s %s collided; refusing adoption: %w", action, r.Kind, err)
+	}
+	return fmt.Errorf("%s %s (family %d): %w", action, r.Kind, r.Family, err)
+}

@@ -119,6 +119,20 @@ func inventoryIdentity() (string, string) {
 	return boot, fmt.Sprintf("%d:%d", st.Dev, st.Ino)
 }
 
+// iproute2 emits bare flags as JSON null and abbreviates prefixlength.
+// Leave contradictory aliases intact so strict consumers reject the row.
+func normalizeRule(r row) {
+	if v, present := r["not"]; present && v == nil {
+		r["not"] = true
+	}
+	if v, present := r["suppress_prefixlen"]; present {
+		if _, duplicate := r["suppress_prefixlength"]; !duplicate {
+			r["suppress_prefixlength"] = v
+			delete(r, "suppress_prefixlen")
+		}
+	}
+}
+
 func liveInventory() inventory {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
@@ -146,6 +160,9 @@ func liveInventory() inventory {
 		for i, flag := range []string{"-4", "-6"} {
 			e.Families[i].Routes = ip(flag, "route", "show", "table", "all")
 			e.Families[i].Rules = ip(flag, "rule", "show")
+			for _, r := range e.Families[i].Rules {
+				normalizeRule(r)
+			}
 			for _, r := range e.Families[i].Routes {
 				normalizeLifetime(r, "expires")
 			}

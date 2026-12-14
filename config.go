@@ -16,8 +16,9 @@ const (
 )
 
 type app struct {
-	path string
-	uids map[uint32]bool
+	path   string
+	uids   map[uint32]bool
+	direct bool
 }
 
 func loadConfig() (map[string]app, error) {
@@ -57,15 +58,18 @@ func parseConfig(data string) (map[string]app, error) {
 	apps := make(map[string]app, len(tables))
 	for name, value := range tables {
 		table, ok := value.(map[string]any)
-		if !ok || len(table) != 3 || name == "" || strings.HasPrefix(name, "-") || strings.ContainsRune(name, 0) {
+		if !ok || name == "" || strings.HasPrefix(name, "-") || strings.ContainsRune(name, 0) {
 			return nil, fmt.Errorf("invalid app table %q", name)
 		}
 		path, ok := table["path"].(string)
 		if !ok || !canonicalPath(path) {
 			return nil, fmt.Errorf("app %q requires a canonical absolute path", name)
 		}
-		if table["policy"] != "host" {
-			return nil, fmt.Errorf("app %q requires policy = \"host\"", name)
+		policy, _ := table["policy"].(string)
+		profile, _ := table["profile"].(string)
+		direct := policy == "direct" && profile == "guest" && len(table) == 4
+		if !direct && (policy != "host" || len(table) != 3) {
+			return nil, fmt.Errorf("app %q requires host or direct with profile guest", name)
 		}
 		list, ok := table["uids"].([]any)
 		if !ok || len(list) == 0 {
@@ -80,7 +84,7 @@ func parseConfig(data string) (map[string]app, error) {
 			}
 			uids[uint32(n)] = true
 		}
-		apps[name] = app{path: path, uids: uids}
+		apps[name] = app{path: path, uids: uids, direct: direct}
 	}
 	return apps, nil
 }

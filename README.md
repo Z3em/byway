@@ -1,17 +1,17 @@
 # Byway
 
 Byway is an unprivileged Linux launcher for administrator-configured
-applications. The only supported policy is `host`: the application uses the
-caller's ambient networking, including any VPN, routing or firewall already in
-effect. Byway changes no networking settings. `direct` and legacy configurations
-are rejected, not translated or silently downgraded.
+applications. `host` uses the caller's ambient networking and does not
+change network settings. The fixed `direct` policy is for disposable guest
+testing only and requires two independent administrator processes.
+Legacy configurations are rejected, not translated or silently downgraded.
 
 ## Build and configure
 
 Build the ordinary executable with `go build .` (Go 1.23 or later).
 Linux must support `no_new_privs` and `close_range` with `CLOSE_RANGE_CLOEXEC`
-(Linux 5.11 or later; a backport can also suffice). Byway has no installer
-or daemon. Run app launches as the intended non-root user, without sudo
+(Linux 5.11 or later for `host`; a backport can also suffice). There is no
+installer. Run app launches as the intended non-root user, without sudo
 or any set-ID or file capabilities on Byway itself.
 
 An administrator supplies `/etc/byway/config.toml`:
@@ -42,7 +42,7 @@ byway [--detach] [--status-fd N] APP [ARG ...]
 ```
 
 Options are recognized only before `APP`. The launcher passes remaining
-arguments literally, without a shell. Before attempting exec, it writes one
+arguments literally, without a shell. For `host`, before attempting exec, it writes one
 `host` policy line to the controlling terminal (`/dev/tty`), or to an explicit
 inherited writable descriptor `N` (at least 3). Headless callers must provide
 that descriptor and a receiver able to accept the report. An unavailable or
@@ -53,7 +53,7 @@ as the chosen status destination:
 printf 'hello world\n' | byway --status-fd 3 grep hello 3>status.log
 ```
 
-Foreground Byway replaces itself with the executable, preserving the current
+Foreground `host` replaces Byway with the executable, preserving the current
 directory, environment, standard streams and application exit/signal behavior.
 `--detach` starts the app in a new session with all three streams connected
 to `/dev/null`; Byway returns after successful exec, not when the app exits.
@@ -147,3 +147,73 @@ changes to observable identities, predicates, config and route state do.
 Changes outside coverage are not detectable, and a fingerprint is not
 proof that an unobserved mechanism has not changed. Review the report and
 its evidence limits rather than automatically copying its fingerprints.
+
+## Fixed direct policy (M3, disposable Linux guest only)
+
+In `/etc/byway/config.toml` add an app with `policy = "direct"`,
+`profile = "guest"`, `uids = [65534]`, and a trusted native ELF `path`.
+Use an ordinary root-owned Byway binary (e.g. `/usr/local/bin/byway`); both
+administrator commands must run the same installed executable. The guest
+caller and child must match the administrator's `uid` and `gid` and have
+no supplementary groups. Direct children start in `/` and receive only
+`PATH=/usr/bin:/bin` and `LANG=C`.
+
+Create a separate root-owned, non-writable-by-users `/etc/byway/guest.toml`:
+
+```toml
+version = 1
+reserved = true
+uid = 65534
+gid = 65534
+interface = "b"
+mark = 0xb701
+table = 707
+priorities = [32760, 32761, 32762]
+[accept]
+# Fill in the applicable M2 issue IDs and review-bound fingerprints.
+```
+
+Reserve these numbers administratively in both families, including against
+other mark users. Use `--plan guest` with matching settings in the separate
+M2 file to obtain fingerprints for the unchanged guest inventory. Copy
+only reviewed assumptions; the owner checks them afresh. The third priority
+is reserved but unused. Overrides, split defaults and route expiry are not
+supported. Mount cgroup v2 at `/sys/fs/cgroup` and bpffs at `/sys/fs/bpf`.
+M3 requires an amd64 guest with `clone3` cgroup placement, pidfds,
+`SO_PEERPIDFD` (Linux 6.5+), and cgroup socket-create BPF links. Use the same
+user, mount, PID, cgroup and network namespaces for both services and the
+caller, with the initial cgroup namespace. The administrator commands
+need root privileges in the guest, including for peer process inspection.
+Use trusted native `ip` and `nft` for M2 evidence. The owner accepts stock
+routing rules and a bounded late WireGuard default pair, not general VPN
+routing, split defaults or arbitrary policy rules. It stages marked
+`main`-without-default and direct selectors only for ready families and
+leaves the other family ambient.
+
+As root in the target network namespace, run `byway --owner guest` and
+wait for `byway: owner guest ready`, then independently run `byway --broker`
+and wait for `byway: broker ready`. The owner records issuance in
+`/run/byway`, which must not be deleted or reset within the guest boot.
+A retired mark cannot be reused. A later guest trial in the same boot
+needs a fresh reservation and verified retirement of all previous trials.
+The CLI syntax is unchanged. Before release, the status stream prints
+`byway: policy direct profile guest ` followed by a JSON policy report
+with effective families and accepted assumptions. This is verified
+admission state, not a delivery guarantee or exec success. Use `--status-fd N`
+for headless calls. Foreground streams are passed directly and CLI returns
+the app exit code (128 plus signal on signal exit); `--detach` uses
+`/dev/null` and returns after the exec handshake. Loss of the CLI or broker
+before release cancels pending admission; after release it does not kill
+the app. Keep routing stable during a trial: drift can refuse new
+admissions, but M3 does not withdraw stale routes for running apps. This
+is not a sandbox or terminal job-control proxy; it assumes the authorized
+same-UID user is nonhostile.
+
+Stop the broker and wait for all direct apps to exit before sending the
+owner SIGTERM for verified teardown. Wait for
+`byway: owner guest retired (issuance retained)` and successful owner exit.
+Stopping or restarting the broker
+does not touch networking. A non-quiescent or uncertain owner shutdown
+does not authorize cleanup or adoption; discard the guest overlay, not
+the ledger. No owner restart/recovery, live route reconciliation, desktop
+trial, or host fallback is supported.

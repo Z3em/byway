@@ -1,0 +1,16 @@
+# Example /etc/byway/guest.toml; disposable guest only.
+# Set reserved=true only after actually reserving these resources in both
+# families. Copy independently reviewed issue fingerprints from --plan guest
+# with the corresponding settings in /etc/byway/policies.toml.
+version = 1
+reserved = true
+uid = 65534
+gid = 65534
+interface = "b"
+mark = 0xb701
+table = 707
+priorities = [32760, 32761, 32762]
+
+[accept]
+# socket-writers = "..."
+# other-packet-hooks = "..."

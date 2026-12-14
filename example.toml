@@ -5,3 +5,10 @@ path = "/usr/bin/grep"
 policy = "host"
 # Replace with the numeric UID of the permitted non-root user.
 uids = [1000]
+
+# M3 only: uncomment on a disposable guest with an owner and broker.
+# [apps.direct-grep]
+# path = "/usr/bin/grep"
+# policy = "direct"
+# profile = "guest"
+# uids = [65534]

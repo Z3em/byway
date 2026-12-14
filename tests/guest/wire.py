@@ -1,12 +1,12 @@
 """Disposable Linux network fixture; run only through run.sh in a VM."""
 
 import errno
-import tempfile
 import json
 import os
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -237,8 +237,16 @@ def network():
             child.stdout.close()
 
 
-def probe():
+def probe(managed):
     assert os.getresuid() == os.getresgid() == (65534,) * 3
+    assert not os.getgroups()
+    if managed:
+        status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
+        assert status["NoNewPrivs"].strip() == "1"
+        assert not any(int(status[k], 16) for k in ("CapEff", "CapPrm", "CapAmb", "CapInh"))
+        assert not any(int(n) > 2 and os.path.exists("/proc/self/fd/" + n)
+                       for n in os.listdir("/proc/self/fd"))
+        assert "byway" in Path("/proc/self/cgroup").read_text().lower()
     print("ready", flush=True)
     mixed = {}
     for line in sys.stdin:
@@ -292,11 +300,12 @@ PYTHON = Path(sys.executable).resolve()
 
 
 @contextmanager
-def application(name=None):
+def application(name=None, *, lose_broker=False):
     with tempfile.TemporaryFile() as status:
         fd = status.fileno()
         command = [PYTHON] if not name else [BINARY, "--status-fd", str(fd), name]
-        with subprocess.Popen([*command, "-IBu", SCRIPT, "probe"], user=65534,
+        mode = "managed" if name == "direct" else "probe"
+        with subprocess.Popen([*command, "-IBu", SCRIPT, mode], user=65534,
                               group=65534, extra_groups=[], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True,
                               pass_fds=(fd,) if name else ()) as app:
@@ -306,7 +315,7 @@ def application(name=None):
                 assert name.encode() in report, report
             yield app, report
             app.stdin.close()
-            assert app.wait(timeout=3) == 0
+            assert app.wait(timeout=3) == (125 if lose_broker else 0)
 
 
 def ordinary(peer):
@@ -329,8 +338,8 @@ if __name__ == "__main__":
         sys.stdin.read()
     elif mode in (["peer"], ["client"]):
         server(mode[0])
-    elif mode == ["probe"]:
-        probe()
+    elif mode in (["probe"], ["managed"]):
+        probe(mode == ["managed"])
     elif not mode:
         with network() as peer:
             ordinary(peer)

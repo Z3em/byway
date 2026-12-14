@@ -124,6 +124,13 @@ func run(args []string) error {
 		}
 		defer unix.Close(status)
 	}
+	if a.direct {
+		code, err := directCLI(in, status)
+		if err != nil {
+			return err
+		}
+		os.Exit(code)
+	}
 	var null *os.File
 	if in.detach {
 		null, err = os.OpenFile("/dev/null", os.O_RDWR, 0)
@@ -179,6 +186,35 @@ func reportHost(fd int) error {
 func main() {
 	// no_new_privs is per-thread; keep the same thread through exec or fork.
 	runtime.LockOSThread()
+	if len(os.Args) > 1 {
+		var fn func() error
+		switch os.Args[1] {
+		case "--owner":
+			fn = func() error {
+				if len(os.Args) != 3 || os.Args[2] != "guest" {
+					return fmt.Errorf("usage: byway --owner guest")
+				}
+				return runOwner()
+			}
+		case "--broker":
+			fn = func() error {
+				if len(os.Args) != 2 {
+					return fmt.Errorf("usage: byway --broker")
+				}
+				return runBroker()
+			}
+		case "--internal-gate":
+			runGate(os.Args[2:])
+			os.Exit(125)
+		}
+		if fn != nil {
+			if err := fn(); err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "byway: %v\n", err)
+				os.Exit(125)
+			}
+			return
+		}
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--plan" {
 		code, err := runPlan(os.Args[2:], os.Stdout)
 		if err != nil {

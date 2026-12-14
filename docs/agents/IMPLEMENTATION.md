@@ -1,6 +1,6 @@
 # Byway implementation plan — v1
 
-**M1 and M2 implemented and guest-tested; M3–M6 remain planned.** [Architecture v3](ARCHITECTURE.md)
+**M1–M3 implemented and guest-tested; M4–M6 remain planned.** [Architecture v3](ARCHITECTURE.md)
 defines behavior. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
 not tests of the successor.
@@ -91,6 +91,31 @@ for refusal or administrator-assumed compatibility.
   live guest inventory. No policy mutation or direct admission yet.
 
 ## M3 — One fixed direct uplink, end to end
+
+**Result:** [Fixed guest policy](../../README.md#fixed-direct-policy-m3-disposable-linux-guest-only)
+uses independent owner and broker processes in the normal binary. The
+broker authenticates a fixed non-root credential profile and creates a
+gated child in the owner's cgroup at birth. After status acknowledgment
+the owner rechecks authorization, child, policy and ownership and releases
+the gate. The authorized UID is assumed cooperative. This is not a
+sandbox. The owner journals issuance before staging and retains retired
+marks. A broker restart does not reconstruct or retire policy.
+
+Ubuntu 26.04 LTS (`7.0.0-14-generic`, amd64) passed 53 guest checks with
+both standard and CGO-disabled builds, including M1/M2 regressions. Peer
+observations confirmed the wire matrix below, both single-family cases,
+and fresh sockets during and after broker loss. The suite also exercised
+revocation while reporting was blocked, gateway drift, failed exec, early
+pin-directory failure and late listener failure. Both staging failures
+preserved issuance and restored the compared inventories. Offline tests,
+race tests, vet, build and module verification passed. M3 controls commit:
+`fae47dd`; pre-M3 baseline: `040f9a6`.
+
+No claim of exhaustive interruption coverage, hostile same-UID isolation,
+owner restart, stale-route withdrawal or desktop compatibility. A changed
+gateway refuses admission but an already running app can still use a
+stale copy. M3 requires controlled quiescence for teardown. Discard the
+overlay on uncertain state; never delete the ledger to retry a mark.
 
 Review the privilege boundary, resource reservations and protected record
 format before the first write. Implement one owner, one policy and one
