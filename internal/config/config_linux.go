@@ -108,8 +108,16 @@ func parseConfig(data string) (map[string]app, error) {
 const guestConfigPath = "/etc/byway/guest.toml"
 
 type GuestProfile struct {
-	UID, GID uint32
-	Policy   DirectPolicy
+	UID, GID   uint32
+	Policy     DirectPolicy
+	Initial    string
+	Selections []Selection
+}
+
+type Selection struct {
+	Name   string
+	Policy DirectPolicy
+	Slot   int
 }
 
 func LoadGuest() (GuestProfile, error) {
@@ -117,10 +125,14 @@ func LoadGuest() (GuestProfile, error) {
 	if err != nil {
 		return GuestProfile{}, err
 	}
-	return parseGuest(data)
+	return parseGuestWithPolicies(data, LoadPolicies)
 }
 
-func parseGuest(data string) (g GuestProfile, err error) {
+func parseGuest(data string) (GuestProfile, error) {
+	return parseGuestWithPolicies(data, nil)
+}
+
+func parseGuestWithPolicies(data string, load func() (map[string]DirectPolicy, error)) (g GuestProfile, err error) {
 	if len(data) > maxConfig || !utf8.ValidString(data) {
 		return g, fmt.Errorf("invalid guest config size or encoding")
 	}
@@ -130,12 +142,26 @@ func parseGuest(data string) (g GuestProfile, err error) {
 	}
 	uid, uok := Uint32(m["uid"])
 	gid, gok := Uint32(m["gid"])
-	if m["version"] != int64(1) || m["reserved"] != true ||
+	if (m["version"] != int64(1) && m["version"] != int64(2)) || m["reserved"] != true ||
 		!uok || !gok || uid == 0 || gid == 0 || uid == ^uint32(0) || gid == ^uint32(0) {
-		return g, fmt.Errorf("guest requires version 1, explicit reservation and non-root uid/gid")
+		return g, fmt.Errorf("guest requires version 1 or 2, explicit reservation and non-root uid/gid")
 	}
+	g.UID, g.GID = uid, gid
+	version := m["version"]
 	for _, k := range []string{"version", "reserved", "uid", "gid"} {
 		delete(m, k)
+	}
+	if version == int64(2) {
+		initial, _ := m["initial"].(string)
+		names, _ := m["selections"].([]any)
+		if load == nil || uid != 65534 || gid != 65534 || len(m) != 2 || !ValidPolicyName(initial) || len(names) < 2 || len(names) > 64 {
+			return g, fmt.Errorf("invalid version 2 guest profile")
+		}
+		policies, err := load()
+		if err != nil {
+			return g, err
+		}
+		return resolveGuest(g, initial, names, policies)
 	}
 	for k := range m {
 		if !strings.Contains(" interface mark table priorities accept accept_scope ", " "+k+" ") {
@@ -143,7 +169,51 @@ func parseGuest(data string) (g GuestProfile, err error) {
 		}
 	}
 	p, err := parsePolicy(m)
-	return GuestProfile{uid, gid, p}, err
+	g.Policy = p
+	return g, err
+}
+
+func resolveGuest(g GuestProfile, initial string, names []any, policies map[string]DirectPolicy) (GuestProfile, error) {
+	type slot struct {
+		table      uint32
+		priorities [3]uint32
+	}
+	var slots []slot
+	marks := make(map[uint32]bool)
+	g.Initial = initial
+	for _, entry := range names {
+		name, _ := entry.(string)
+		p, ok := policies[name]
+		if !ok || p.Mark == 0 || marks[p.Mark] || p.AcceptScope != 2 || len(p.Accept) == 0 || len(p.Overrides) != 0 || len(p.Split) != 0 {
+			return GuestProfile{}, fmt.Errorf("invalid or duplicate guest selection %q", name)
+		}
+		marks[p.Mark] = true
+		s := slot{p.Table, p.Priorities}
+		i := 0
+		for ; i < len(slots) && slots[i] != s; i++ {
+			if slots[i].table == s.table {
+				return GuestProfile{}, fmt.Errorf("guest slots share a table")
+			}
+			for _, a := range slots[i].priorities {
+				for _, b := range s.priorities {
+					if a == b {
+						return GuestProfile{}, fmt.Errorf("guest slots share a priority")
+					}
+				}
+			}
+		}
+		if i == len(slots) {
+			slots = append(slots, s)
+		}
+		g.Selections = append(g.Selections, Selection{name, p, i})
+		if name == initial {
+			g.Policy = p
+		}
+	}
+	if g.Policy.Mark == 0 || len(slots) != 2 {
+		return GuestProfile{}, fmt.Errorf("guest requires a listed initial selection and exactly two routing slots")
+	}
+	return g, nil
 }
 
 func LoadPolicies() (map[string]DirectPolicy, error) {

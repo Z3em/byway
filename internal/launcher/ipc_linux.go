@@ -26,15 +26,17 @@ const (
 )
 
 type packet struct {
-	Kind   string
-	App    string
-	Target string
-	Args   [][]byte // preserve non-UTF-8 argv as well as empty strings
-	Detach bool
-	PID    int
-	Code   int
-	Report *routing.Report
-	Error  string
+	Kind      string
+	App       string
+	Target    string
+	Args      [][]byte // preserve non-UTF-8 argv as well as empty strings
+	Detach    bool
+	PID       int
+	Code      int
+	Report    *routing.Report
+	Error     string
+	Selection string
+	Control   *controlResult
 }
 
 func closeFDs(fds []int) {

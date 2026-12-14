@@ -253,11 +253,27 @@ def probe(managed):
         assert "byway" in Path("/proc/self/cgroup").read_text().lower()
     print("ready", flush=True)
     mixed = {}
-    retained = {}
+    retained, saved = {}, {}
     for line in sys.stdin:
         family, mode, dst = json.loads(line)
         proto = "tcp" if mode == "tcp" else "udp"
-        if mode in ("hold", "retain", "delayed"):
+        if mode == "sample":
+            # Observe the socket's actual classification, not the mark
+            # expected from a status report or a separate route lookup.
+            with sock(family, "udp") as s:
+                mark = s.getsockopt(socket.SOL_SOCKET, socket.SO_MARK) & 0xffffffff
+                result = json.dumps([mark, exchange(s, "udp", tuple(dst), "sample", connect=False)])
+        elif mode == "swap-held":
+            retained, saved = saved, retained
+            result = "swapped"
+        elif mode == "held-marks":
+            result = json.dumps([s.getsockopt(socket.SOL_SOCKET, socket.SO_MARK) & 0xffffffff
+                                 for s in (retained[family], retained[family, "delayed"])])
+        elif mode == "reset-mixed":
+            if family in mixed:
+                mixed.pop(family).close()
+            result = "reset"
+        elif mode in ("hold", "retain", "delayed"):
             if mode == "hold":
                 retained[family] = sock(family, "udp")
                 retained[family].connect(tuple(dst))
@@ -301,6 +317,7 @@ def check(peer, app, family, mode, pair, expected, port=OPEN, scope=0, source=No
 
 def matrix(peer, app, v4, v6):
     for family in FAMILIES:
+        assert request(app, family, "reset-mixed", None) == "reset"
         path = v6 if family == "v6" else v4
         for mode in ("first", "tcp", "udp"):
             check(peer, app, family, mode, PUBLIC, path)

@@ -66,16 +66,16 @@ def issues(report):
     return {i["id"]: i for i in report["issues"]}
 
 
-def accept_unknowns(text=BASE, *, refused=False):
+def accept_unknowns(text=BASE, *, refused=False, policy="guest"):
     # Exercise exact administrator opt-in only on this synthetic fixture.
     CONFIG.write_text(text)
-    rc, report = invoke("guest")
+    rc, report = invoke(policy)
     assert rc == 1, report
     unknowns = [x for x in report["issues"] if x["kind"] == "unknown"]
     assert unknowns and all(x.get("fingerprint") for x in unknowns), report
     entries = "".join(f'"{x["id"]}" = "{x["fingerprint"]}"\n' for x in unknowns)
-    CONFIG.write_text(text + "\n[policies.guest.accept]\n" + entries)
-    rc, report = invoke("guest")
+    CONFIG.write_text(text + f"\n[policies.{policy}.accept]\n" + entries)
+    rc, report = invoke(policy)
     assert rc == int(refused), report
     assert all(issues(report)[x["id"]]["accepted"] for x in unknowns), report
     return report

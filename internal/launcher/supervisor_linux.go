@@ -29,16 +29,20 @@ type checkpoint struct {
 }
 
 type witnessPacket struct {
-	Kind, Error string
-	Checkpoint  checkpoint
-	Event       routing.RouteEvent
-	Epoch, Cap  uint64
-	PendingCap  uint64
-	Deleted     [2]bool
-	Sequence    uint64
-	UplinkEpoch uint64
-	CheckEpoch  bool
-	Socket      socketIdentity
+	Kind, Error                              string
+	Checkpoint                               checkpoint
+	Event                                    routing.RouteEvent
+	Epoch, Cap                               uint64
+	PendingCap                               uint64
+	Deleted                                  [2]bool
+	Sequence                                 uint64
+	UplinkEpoch                              uint64
+	CheckEpoch                               bool
+	Socket                                   socketIdentity
+	Slot                                     int
+	SlotDeleted                              [2][2]bool
+	SlotCap, SlotPendingCap, SlotUplinkEpoch [2]uint64
+	MutationPending                          bool
 }
 
 func witnessSend(fd int, p witnessPacket) error {
@@ -101,10 +105,21 @@ type supervisorState struct {
 	observed    bool
 	// A kernel device removal can delete a route automatically. Retain the
 	// intervening deletion even if a replacement interface gets the name.
-	deleted   [2]bool
-	linkGone  bool
-	uncertain error
-	socket    socketIdentity
+	deleted      [2]bool
+	linkGone     bool
+	uncertain    error
+	socket       socketIdentity
+	slots        [2]slotWitness
+	activeSlot   int
+	lastIssuance issuanceRecord
+}
+
+type slotWitness struct {
+	cap, pendingCap, uplinkEpoch uint64
+	uplink                       uint32
+	deleted                      [2]bool
+	linkGone                     bool
+	hasGeneration                bool
 }
 
 type socketIdentity struct{ Dev, Ino uint64 }
@@ -171,6 +186,42 @@ func (s *supervisorState) notify(m syscall.NetlinkMessage, policy config.DirectP
 	return fmt.Errorf("unexpected notification for reserved route or rule")
 }
 
+func (s *supervisorState) notifySelections(m syscall.NetlinkMessage, g config.GuestProfile) error {
+	if g.Initial == "" {
+		return s.notify(m, g.Policy)
+	}
+	s.epoch++
+	for i := range s.slots {
+		slot := &s.slots[i]
+		if routing.UplinkEvent(m, slot.uplink) {
+			slot.uplinkEpoch = s.epoch
+			if m.Header.Type == unix.RTM_DELLINK && slot.hasGeneration {
+				slot.linkGone = true
+			}
+		}
+	}
+	e, ok, err := routing.ProtectedEvent(m)
+	if !ok || err != nil {
+		return err
+	}
+	for _, sel := range g.Selections {
+		if e.Table != sel.Policy.Table && (!e.Rule || !slices.Contains(sel.Policy.Priorities[:], e.Priority)) {
+			continue
+		}
+		if s.pending != nil && *s.pending == e && !s.observed {
+			s.observed = true
+			return nil
+		}
+		slot := &s.slots[sel.Slot]
+		if slot.hasGeneration && !e.Add && e.Default && e.Priority == 1 && !slot.deleted[e.Family] {
+			slot.deleted[e.Family] = true
+			return nil
+		}
+		return fmt.Errorf("unexpected notification for reserved slot %d", sel.Slot)
+	}
+	return nil
+}
+
 func (s *supervisorState) reply(p witnessPacket, g config.GuestProfile) witnessPacket {
 	return s.replyAt(p, g, routing.BootNow())
 }
@@ -183,6 +234,18 @@ func (s *supervisorState) replyAt(p witnessPacket, g config.GuestProfile, now ui
 	if s.uncertain != nil {
 		return fail(s.uncertain)
 	}
+	if p.Slot < 0 || p.Slot >= len(s.slots) {
+		return fail(fmt.Errorf("invalid witness slot"))
+	}
+	cap, pendingCap := &s.cap, &s.pendingCap
+	canRenew := s.checkpoint.Phase == "active"
+	if g.Initial != "" {
+		slot := &s.slots[p.Slot]
+		cap, pendingCap = &slot.cap, &slot.pendingCap
+		canRenew = slot.hasGeneration && (s.checkpoint.Phase == "switch-prepared" ||
+			p.Slot == s.activeSlot && (s.checkpoint.Phase == "active" ||
+				s.checkpoint.Phase == "switch-staging" || s.checkpoint.Phase == "switch-retiring"))
+	}
 	switch p.Kind {
 	case "hello", "barrier":
 	case "socket":
@@ -192,23 +255,23 @@ func (s *supervisorState) replyAt(p witnessPacket, g config.GuestProfile, now ui
 		}
 		s.socket = id
 	case "renew":
-		if s.pending != nil || s.pendingCap != 0 || s.checkpoint.Phase != "active" || s.epoch != p.Epoch ||
+		if s.pending != nil || *pendingCap != 0 || !canRenew || s.epoch != p.Epoch ||
 			now == 0 || p.Cap <= now || p.Cap-now > 1_000_000_000 {
 			// A stale observation is retryable, unlike lost provenance.
 			return witnessPacket{Kind: "stale", Error: "lease observation superseded or expired"}
 		}
-		s.pendingCap = p.Cap
+		*pendingCap = p.Cap
 	case "renewed":
-		if s.pendingCap == 0 || p.Cap != s.pendingCap {
+		if *pendingCap == 0 || p.Cap != *pendingCap {
 			return fail(fmt.Errorf("unwitnessed lease publication"))
 		}
-		s.cap, s.pendingCap = p.Cap, 0
+		*cap, *pendingCap = p.Cap, 0
 	case "closed":
-		s.cap, s.pendingCap = 0, 0
+		*cap, *pendingCap = 0, 0
 	case "poison":
 		return fail(fmt.Errorf("worker detected unexpected owned state"))
 	case "expect":
-		if s.pending != nil || s.checkpoint.Phase == "active" {
+		if s.pending != nil || s.checkpoint.Phase == "active" || s.checkpoint.Phase == "switch-prepared" {
 			return fail(fmt.Errorf("uncheckpointed kernel mutation"))
 		}
 		if p.CheckEpoch && p.Epoch != s.epoch {
@@ -234,10 +297,37 @@ func (s *supervisorState) replyAt(p witnessPacket, g config.GuestProfile, now ui
 		}
 		r, b, id, err := decodeIssuance(c.Path)
 		if err != nil || sha256.Sum256(b) != c.Digest || r.Revision != c.Revision || r.Phase != c.Phase ||
-			r.Policy.Mark != g.Policy.Mark || id != c.File {
+			r.pathMark() != g.Policy.Mark || id != c.File || !r.validHistory() {
 			return fail(fmt.Errorf("durable issuance checkpoint mismatch: %v", err))
 		}
-		if c.Phase == "active" && s.checkpoint.Phase != "active" {
+		if g.Initial != "" {
+			if err = validateSnapshot(r, g); err != nil {
+				return fail(err)
+			}
+			if err = verifySwitchCheckpoint(s.lastIssuance, r); err != nil {
+				return fail(err)
+			}
+			s.activeSlot = r.Slot
+			var present [2]bool
+			for _, gen := range []*routeGeneration{&r.routeGeneration, r.Other} {
+				if gen == nil {
+					continue
+				}
+				present[gen.Slot] = true
+				slot := &s.slots[gen.Slot]
+				slot.uplink = gen.Baseline.IfIndex
+				slot.hasGeneration = len(gen.Installed) != 0
+				if !slot.hasGeneration && len(gen.Leases) == 0 {
+					*slot = slotWitness{uplink: gen.Baseline.IfIndex, uplinkEpoch: slot.uplinkEpoch}
+				}
+			}
+			for i := range s.slots {
+				if !present[i] {
+					s.slots[i] = slotWitness{}
+				}
+			}
+			s.lastIssuance = r
+		} else if c.Phase == "active" && s.checkpoint.Phase != "active" {
 			s.cap, s.pendingCap = 0, 0
 			s.uplink = r.Baseline.IfIndex
 		}
@@ -253,8 +343,16 @@ func (s *supervisorState) replyAt(p witnessPacket, g config.GuestProfile, now ui
 	if s.linkGone {
 		deleted = [2]bool{true, true}
 	}
-	return witnessPacket{Kind: "ok", Checkpoint: s.checkpoint, Epoch: s.epoch, Cap: s.cap, PendingCap: s.pendingCap,
-		Deleted: deleted, UplinkEpoch: s.uplinkEpoch, Socket: s.socket}
+	reply := witnessPacket{Kind: "ok", Checkpoint: s.checkpoint, Epoch: s.epoch, Cap: s.cap, PendingCap: s.pendingCap,
+		Deleted: deleted, UplinkEpoch: s.uplinkEpoch, Socket: s.socket, MutationPending: s.pending != nil}
+	for i, slot := range s.slots {
+		reply.SlotCap[i], reply.SlotPendingCap[i], reply.SlotUplinkEpoch[i] = slot.cap, slot.pendingCap, slot.uplinkEpoch
+		reply.SlotDeleted[i] = slot.deleted
+		if slot.linkGone {
+			reply.SlotDeleted[i] = [2]bool{true, true}
+		}
+	}
+	return reply
 }
 
 func runOwner() error {
@@ -294,7 +392,8 @@ func runOwner() error {
 			}
 			return fmt.Errorf("owner exited without verified retirement")
 		}
-		if ctx.Err() != nil || s.uncertain != nil || s.pending != nil || s.checkpoint.Phase != "active" ||
+		if ctx.Err() != nil || s.uncertain != nil || s.pending != nil ||
+			(s.checkpoint.Phase != "active" && s.checkpoint.Phase != "switch-prepared" && s.checkpoint.Phase != "switch-retiring") ||
 			status.ExitCode() == 125 {
 			return fmt.Errorf("owner recovery refused (%v; %v); discard guest overlay", status, s.uncertain)
 		}
@@ -331,7 +430,7 @@ func superviseChild(ctx context.Context, s *supervisorState, g config.GuestProfi
 	stopping := ctx
 	defer func() { _ = cmd.Process.Kill() }()
 	drain := func() {
-		if e := routing.DrainWatch(watch, func(m syscall.NetlinkMessage) error { return s.notify(m, g.Policy) }); e != nil {
+		if e := routing.DrainWatch(watch, func(m syscall.NetlinkMessage) error { return s.notifySelections(m, g) }); e != nil {
 			s.uncertain = e
 		}
 	}

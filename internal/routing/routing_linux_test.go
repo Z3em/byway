@@ -343,6 +343,37 @@ func TestGuestExactSubtractionAndOrdering(t *testing.T) {
 	}
 }
 
+func TestSubtractSlotsPreservesForeignEvidenceAndBindsDeletion(t *testing.T) {
+	aRow := row{"table": "707", "dev": "a"}
+	bRow := row{"table": "708", "dev": "b"}
+	aForeign := row{"table": "main", "dev": "a", "dst": "192.0.2.0/24"}
+	bForeign := row{"table": "main", "dev": "b", "dst": "198.51.100.0/24"}
+	a := RouteObject{Family: 0, Kind: "route", Table: 707, Lease: "a", Seen: aRow}
+	b := RouteObject{Family: 0, Kind: "route", Table: 708, Lease: "b", Seen: bRow}
+	e := Inventory{Stable: true, Families: [2]familyEvidence{
+		{Routes: []row{aForeign, aRow, bForeign, bRow}, Rules: []row{}},
+		{Routes: []row{}, Rules: []row{}},
+	}}
+	f, found, err := SubtractSlots(e, []RouteObject{a, b}, nil)
+	if err != nil || len(found) != 2 || safeJSON(f.Families[0].Routes) != safeJSON([]row{aForeign, bForeign}) {
+		t.Fatalf("union subtraction removed foreign evidence or left owned objects: %+v %v", f, err)
+	}
+	e.Families[0].Routes = []row{aForeign, bRow, bForeign}
+	aDeleted := map[uint32][2]bool{707: {true, false}}
+	if _, got, err := SubtractSlots(e, []RouteObject{a, b}, aDeleted); err != nil || len(got) != 1 || got[0].Table != b.Table {
+		t.Fatalf("witnessed slot deletion refused: %+v %v", got, err)
+	}
+	for _, invalid := range []map[uint32][2]bool{{708: {true, false}}, {707: {false, true}}} {
+		if _, _, err := SubtractSlots(e, []RouteObject{a, b}, invalid); err == nil {
+			t.Fatal("deletion evidence from another slot/family excused missing route")
+		}
+	}
+	e.Families[0].Routes = append(e.Families[0].Routes, aRow)
+	if _, _, err := SubtractSlots(e, []RouteObject{a, b}, aDeleted); err == nil {
+		t.Fatal("reappearing route after witnessed removal was accepted")
+	}
+}
+
 func TestGuestFixedForeignWireGuardShape(t *testing.T) {
 	p := config.DirectPolicy{Mark: 0xb701, Interface: "b", Priorities: [3]uint32{32760, 32761, 32762}}
 	local := row{"priority": "0", "src": "all", "table": "local"}

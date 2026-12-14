@@ -28,6 +28,9 @@ for trial in 0 1 2 3; do
 done
 timeout 60 unshare --mount --propagation private --net python3 -IBu direct.py 4
 timeout 90 unshare --net python3 -IBu live.py
+for trial in dual single faults incomplete before interrupted; do
+    timeout 90 unshare --mount --propagation private --net python3 -IBu switch.py "$trial"
+done
 snapshot >"$work/after"
 cmp -s "$work/before" "$work/after"
 echo "PASS unchanged rules, routes, nftables and Byway pin/cgroup names"

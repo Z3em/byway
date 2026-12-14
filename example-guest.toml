@@ -16,3 +16,12 @@ accept_scope = 2
 [accept]
 # socket-writers = "..."
 # other-packet-hooks = "..."
+
+# Alternative, not an extension of the profile above: replace the entire file
+# with the following lines to enable named, single-use selections.
+# version = 2
+# reserved = true
+# uid = 65534
+# gid = 65534
+# initial = "a1"
+# selections = ["a1", "b1", "a2"]

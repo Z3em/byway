@@ -1,6 +1,6 @@
 # Byway implementation plan — v2
 
-**M1–M4 implemented and guest-tested; M5–M6 remain planned.** [Architecture v4](ARCHITECTURE.md)
+**M1–M5 implemented and guest-tested; M6 remains planned.** [Architecture v4](ARCHITECTURE.md)
 defines behavior. This updates [plan v1](archive/IMPLEMENTATION-v1.md)
 with M4's approved outage limits. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
@@ -182,6 +182,19 @@ and lost or corrupted records do not trigger adoption. No one-second
 recovery guarantee is implied.
 
 ## M5 — Live switches and interrupted operations
+
+**Result:** [Switchable guest profile](../../README.md#switching-the-guest-policy).
+Both builds passed 91 checks in fresh Ubuntu 26.04 overlays. The same
+application, broker and owner survived A → B → A with dual-stack and
+IPv4-only B. Socket marks, peer ingress, source addresses, marked lookups,
+owner status and new admissions agreed. Old descriptors retained their
+marks even after slot reuse. The fixture forced read-only staging failure
+and busy retirement pins, then verified retry and slot reuse. Killing the
+worker at the same `switch-prepared` checkpoint on either side of publication
+and allowing leases to expire recovered A before publication and B after.
+A separate destructive trial replaced the record with identical bytes;
+the surviving supervisor refused recovery. See [guest tests](../../tests/guest/README.md).
+Rollback baseline `67bc569`; discard the overlay, never reset live history.
 
 Stage a second selection with a fresh mark, verify both family decisions,
 publish once, and retire old direct lookups before local exceptions. Test

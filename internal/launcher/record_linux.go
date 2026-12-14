@@ -20,15 +20,26 @@ type issuanceRecord struct {
 	Revision                              uint64
 	Boot, NetworkNamespace, Phase, Intent string
 	UID, GID                              uint32
-	Policy                                config.DirectPolicy
-	Baseline                              routing.Report
-	Desired, Installed                    []routing.RouteObject
-	CgroupDev, CgroupInode                uint64
-	PinsDev, PinsInode                    uint64
-	MapID, ProgID, LinkID                 uint32
-	Leases                                []leaseIdentity
-	Generation                            [32]byte
-	Acceptance                            map[string]string
+	routeGeneration
+	CgroupDev, CgroupInode uint64
+	PinsDev, PinsInode     uint64
+	MapID, ProgID, LinkID  uint32
+	Snapshot               string           `json:",omitempty"`
+	InitialMark            uint32           `json:",omitempty"`
+	Issued                 []uint32         `json:",omitempty"`
+	Other                  *routeGeneration `json:",omitempty"`
+}
+
+type routeGeneration struct {
+	Policy             config.DirectPolicy
+	Baseline           routing.Report
+	Desired, Installed []routing.RouteObject
+	Leases             []leaseIdentity
+	Generation         [32]byte
+	Acceptance         map[string]string
+	Selection          string `json:",omitempty"`
+	Slot               int    `json:",omitempty"`
+	UplinkEpoch        uint64 `json:",omitempty"`
 }
 
 type recordFileID struct {
@@ -63,11 +74,6 @@ func (o *owner) verifyRecord() error {
 	return nil
 }
 
-func readIssuanceRecord(path string, limit int) ([]byte, error) {
-	b, _, err := readRecordFile(path, limit)
-	return b, err
-}
-
 func readRecordFile(path string, limit int) ([]byte, recordFileID, error) {
 	fd, err := config.OpenTrusted(path)
 	if err != nil {
@@ -92,29 +98,65 @@ func readRecordFile(path string, limit int) ([]byte, recordFileID, error) {
 }
 
 func (o *owner) issuePath() error {
+	if err := o.readHistory(""); err != nil {
+		return err
+	}
+	if o.history[o.g.Policy.Mark] {
+		return fmt.Errorf("mark already issued within this boot")
+	}
+	o.ledgerPath = fmt.Sprintf("%s/issued-%s-%08x.json", runtimeDir, o.ledger.Boot, o.g.Policy.Mark)
+	return nil
+}
+
+func (o *owner) readHistory(current string) error {
 	prefix := "issued-" + o.ledger.Boot + "-"
-	now := fmt.Sprintf("%s%08x.json", prefix, o.g.Policy.Mark)
 	files, err := os.ReadDir(runtimeDir)
 	if err != nil {
 		return err
 	}
+	o.history = make(map[uint32]bool)
 	for _, f := range files {
-		if !strings.HasPrefix(f.Name(), prefix) {
+		if !strings.HasPrefix(f.Name(), prefix) || runtimeDir+"/"+f.Name() == current {
 			continue
 		}
-		if f.Name() == now {
-			return fmt.Errorf("mark already issued within this boot")
-		}
-		b, err := readIssuanceRecord(runtimeDir+"/"+f.Name(), 256*1024)
+		b, _, err := readRecordFile(runtimeDir+"/"+f.Name(), recordLimit)
 		var old issuanceRecord
-		if err != nil || json.Unmarshal(b, &old) != nil || old.Version != 1 && old.Version != 2 || old.Boot != o.ledger.Boot ||
-			old.Policy.Mark == 0 || f.Name() != fmt.Sprintf("%s%08x.json", prefix, old.Policy.Mark) ||
-			old.NetworkNamespace == "" || old.Phase != "retired" || len(old.Installed) != 0 || len(old.Leases) != 0 {
+		if err != nil || json.Unmarshal(b, &old) != nil || old.Version < 1 || old.Version > 3 || old.Boot != o.ledger.Boot ||
+			old.Policy.Mark == 0 || f.Name() != fmt.Sprintf("%s%08x.json", prefix, old.pathMark()) ||
+			old.NetworkNamespace == "" || old.Phase != "retired" || len(old.Installed) != 0 || len(old.Leases) != 0 ||
+			old.Other != nil || !old.validHistory() {
 			return fmt.Errorf("unretired or uncertain guest issuance; discard guest overlay")
 		}
+		o.history[old.Policy.Mark] = true
+		for _, mark := range old.Issued {
+			o.history[mark] = true
+		}
 	}
-	o.ledgerPath = runtimeDir + "/" + now
 	return nil
+}
+
+func (r issuanceRecord) pathMark() uint32 {
+	if r.Version == 3 {
+		return r.InitialMark
+	}
+	return r.Policy.Mark
+}
+
+func (r issuanceRecord) validHistory() bool {
+	if r.Version != 3 {
+		return r.InitialMark == 0 && len(r.Issued) == 0 && r.Other == nil
+	}
+	if len(r.Issued) == 0 || len(r.Issued) > 64 || r.Issued[0] != r.InitialMark {
+		return false
+	}
+	seen := make(map[uint32]bool)
+	for _, mark := range r.Issued {
+		if mark == 0 || seen[mark] {
+			return false
+		}
+		seen[mark] = true
+	}
+	return seen[r.Policy.Mark] && (r.Other == nil || seen[r.Other.Policy.Mark] && r.Other.Slot != r.Slot)
 }
 
 func marshalReport(v any) string {

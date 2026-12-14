@@ -37,6 +37,10 @@ type owner struct {
 	witnessSequence uint64
 	witnessLost     bool
 	uplinkEpoch     uint64
+	history         map[uint32]bool
+	otherLeases     []routeLease
+	otherUntil      uint64
+	uncertain       bool
 }
 
 func checkedMount(path string, magic int64) (int, error) {
@@ -64,24 +68,50 @@ func (o *owner) evidence() (routing.Inventory, []routing.RouteObject, error) {
 	if err != nil {
 		return routing.Inventory{}, nil, err
 	}
-	return o.liveEvidence(w.Deleted)
+	return o.liveEvidence(w)
 }
 
-func (o *owner) liveEvidence(deleted [2]bool) (routing.Inventory, []routing.RouteObject, error) {
+func (o *owner) liveEvidence(w witnessPacket) (routing.Inventory, []routing.RouteObject, error) {
 	e := routing.ReadInventory()
 	if e.Boot != o.ledger.Boot || e.Namespace != o.ledger.NetworkNamespace {
 		return e, nil, fmt.Errorf("owner boot or network namespace changed")
 	}
-	e, found, err := routing.SubtractLive(e, o.ledger.Installed, deleted)
+	var found []routing.RouteObject
+	var err error
+	if o.ledger.Version == 3 {
+		all := append([]routing.RouteObject(nil), o.ledger.Installed...)
+		if o.ledger.Other != nil {
+			all = append(all, o.ledger.Other.Installed...)
+		}
+		deleted := make(map[uint32][2]bool)
+		for _, s := range o.g.Selections {
+			deleted[s.Policy.Table] = w.SlotDeleted[s.Slot]
+		}
+		e, found, err = routing.SubtractSlots(e, all, deleted)
+	} else {
+		e, found, err = routing.SubtractLive(e, o.ledger.Installed, w.Deleted)
+	}
 	if err != nil {
 		return e, nil, err
 	}
 	// Even during cleanup, a competing rule, table user or exact mark
 	// occupying a reserved slot invalidates the ownership boundary.
-	if !routing.ResourcesVacant(o.g.Policy, e) {
-		return e, nil, fmt.Errorf("foreign occupancy of reserved resources")
+	if err = o.checkVacancy(e); err != nil {
+		return e, nil, err
 	}
 	return e, found, routing.VerifyLeaseRoutes(found)
+}
+
+func (o *owner) checkVacancy(e routing.Inventory) error {
+	if !routing.ResourcesVacant(o.g.Policy, e) {
+		return fmt.Errorf("foreign occupancy of reserved resources")
+	}
+	for _, s := range o.g.Selections {
+		if !routing.ResourcesVacant(s.Policy, e) {
+			return fmt.Errorf("foreign occupancy of selection %q resources", s.Name)
+		}
+	}
+	return nil
 }
 
 func (o *owner) checkCgroup() error {
@@ -110,8 +140,10 @@ func (o *owner) checkPinDir() error {
 	}
 	for _, f := range files {
 		ok := f.Name() == "mark" && o.classifier.mapPinned || f.Name() == "socket" && o.classifier.linkPinned
-		for _, l := range o.leases {
-			ok = ok || f.Name() == l.Name+"_map" || f.Name() == l.Name+"_prog"
+		for _, leases := range [][]routeLease{o.leases, o.otherLeases} {
+			for _, l := range leases {
+				ok = ok || f.Name() == l.Name+"_map" || f.Name() == l.Name+"_prog"
+			}
 		}
 		if !ok || !f.Type().IsRegular() {
 			return fmt.Errorf("unexpected pin directory object")
@@ -121,6 +153,10 @@ func (o *owner) checkPinDir() error {
 }
 
 func (o *owner) verifyProtection() error {
+	return o.verifyProtectionMark(o.ledger.Policy.Mark)
+}
+
+func (o *owner) verifyProtectionMark(mark uint32) error {
 	if err := o.verifyRecord(); err != nil {
 		return err
 	}
@@ -134,12 +170,14 @@ func (o *owner) verifyProtection() error {
 	if err = o.checkPinDir(); err != nil {
 		return err
 	}
-	if err = o.classifier.verify(o.cgroup, o.ledger.CgroupInode, o.g.Policy.Mark); err != nil {
+	if err = o.classifier.verify(o.cgroup, o.ledger.CgroupInode, mark); err != nil {
 		return err
 	}
-	for _, l := range o.leases {
-		if err = l.verify(); err != nil {
-			return err
+	for _, leases := range [][]routeLease{o.leases, o.otherLeases} {
+		for _, l := range leases {
+			if err = l.verify(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -165,15 +203,26 @@ func (o *owner) prepare(ctx context.Context) error {
 		return err
 	}
 	e := routing.ReadInventory()
+	if o.g.Initial != "" {
+		if err = o.checkVacancy(e); err != nil {
+			return err
+		}
+	}
 	if err = routing.CheckForeign(o.g.Policy, e); err != nil {
 		return err
 	}
-	p := routing.Plan("guest", o.g.Policy, e)
+	initial, _ := o.selection(o.g.Initial)
+	p := planGeneration(routeGeneration{Policy: o.g.Policy, Selection: initial.Name}, e)
 	if p.Decision != "propose" && !p.CanWaitForUplink() {
 		return fmt.Errorf("guest planner refused; review `byway --plan guest`")
 	}
 	o.ledger = issuanceRecord{Version: 2, Boot: e.Boot, NetworkNamespace: e.Namespace, UID: o.g.UID, GID: o.g.GID,
-		Policy: o.g.Policy, Acceptance: o.g.Policy.Accept}
+		routeGeneration: routeGeneration{Policy: o.g.Policy, Acceptance: o.g.Policy.Accept, Selection: initial.Name, Slot: initial.Slot}}
+	if initial.Name != "" {
+		o.ledger.Version, o.ledger.InitialMark = 3, initial.Policy.Mark
+		o.ledger.Snapshot = guestSnapshot(o.g)
+		o.ledger.Issued = []uint32{initial.Policy.Mark}
+	}
 	if err = o.issuePath(); err != nil {
 		return err
 	}
@@ -212,7 +261,7 @@ func (o *owner) prepare(ctx context.Context) error {
 	if err = o.record("preparing", "pin directory created; prepare and pin map"); err != nil {
 		return err
 	}
-	if err = o.classifier.prepare(o.g.Policy.Mark); err != nil {
+	if err = o.classifier.prepare(o.g.Policy.Mark, o.ledger.Version == 3); err != nil {
 		return err
 	}
 	if err = o.record("preparing", "attach and pin classifier"); err != nil {
@@ -253,6 +302,9 @@ func (o *owner) cleanup() error {
 	if err := o.verifyRecord(); err != nil {
 		return err
 	}
+	if o.uncertain || o.ledger.Other != nil {
+		return fmt.Errorf("switch transaction not fully retired")
+	}
 	if err := o.quiescent(); err != nil {
 		return err
 	}
@@ -265,7 +317,7 @@ func (o *owner) cleanup() error {
 		return err
 	}
 	if o.classifier.linkPinned {
-		if err := o.classifier.verify(o.cgroup, o.ledger.CgroupInode, o.g.Policy.Mark); err != nil {
+		if err := o.classifier.verify(o.cgroup, o.ledger.CgroupInode, o.ledger.Policy.Mark); err != nil {
 			return err
 		}
 	}
@@ -323,8 +375,18 @@ func (o *owner) admit(ctx context.Context, conn int) error {
 	if err != nil {
 		return err
 	}
-	if _, _, err = expectPacket(conn, "offer", 0, admitTimeout); err != nil {
+	req, _, err := recvPacket(conn, 0, admitTimeout)
+	if err != nil {
 		return err
+	}
+	switch req.Kind {
+	case "status", "switch":
+		// verifyPeer has already bound the root UID/GID, executable and
+		// namespaces to the kernel-authenticated peer.
+		return o.control(ctx, conn, req)
+	case "offer":
+	default:
+		return fmt.Errorf("unexpected owner request")
 	}
 	if err = sendPacket(conn, packet{Kind: "cgroup"}, o.cgroup); err != nil {
 		return err
@@ -414,8 +476,10 @@ func runOwnerChild() error {
 	defer stop()
 	o := owner{g: g, cgroup: -1, classifier: emptyBPF(), supervisor: supervisor}
 	defer func() {
-		for _, l := range o.leases {
-			l.close()
+		for _, leases := range [][]routeLease{o.leases, o.otherLeases} {
+			for _, l := range leases {
+				l.close()
+			}
 		}
 		o.classifier.close()
 		if o.cgroup >= 0 {
@@ -505,7 +569,11 @@ func (o *owner) serve(ctx context.Context, ln int) error {
 			}
 			next = time.Now().Add(250 * time.Millisecond)
 			o.mu.Lock()
-			e = o.reconcile(ctx)
+			if o.ledger.Phase == "switch-retiring" && !o.uncertain {
+				e = o.retryCleanup(ctx)
+			} else {
+				e = o.reconcile(ctx)
+			}
 			o.mu.Unlock()
 			if e != nil && ctx.Err() == nil && e.Error() != lastError {
 				lastError = e.Error()
@@ -532,6 +600,16 @@ func (o *owner) serve(ctx context.Context, ln int) error {
 		}(conn)
 	}
 	closeAdmission()
+	if o.ledger.Phase == "switch-retiring" && !o.uncertain {
+		// Retirement does not open a new policy. Keep the final selected
+		// policy bounded during verified withdrawal of the inactive slot.
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = o.retryCleanup(shutdown)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("owner shutdown incomplete: %w; discard guest overlay", err)
+		}
+	}
 	if err = o.cleanup(); err != nil {
 		return fmt.Errorf("owner shutdown incomplete: %w; discard guest overlay", err)
 	}

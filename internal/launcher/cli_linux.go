@@ -203,6 +203,12 @@ func Main() {
 	if len(os.Args) > 1 {
 		var fn func() error
 		switch os.Args[1] {
+		case "--switch", "--status":
+			code, err := runControl(os.Args[1:], os.Stdout)
+			if err != nil {
+				_, _ = fmt.Fprintf(os.Stderr, "byway: %v\n", err)
+			}
+			os.Exit(code)
 		case "--internal-owner":
 			fn = runOwnerChild
 		case "--owner":

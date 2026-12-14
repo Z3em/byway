@@ -187,6 +187,11 @@ def configure(index, missing):
     profile = wire.CONFIG.with_name("guest.toml")
     profile.write_text("version = 1\nreserved = true\nuid = 65534\ngid = 65534\n"
                        + config.replace("overrides = []", "").replace("[policies.guest.accept]", "[accept]"))
+    configure_apps()
+    return expected, profile
+
+
+def configure_apps():
     wire.CONFIG.write_text(f"""version = 1
 [apps.direct]
 path = "{wire.PYTHON}"
@@ -198,7 +203,6 @@ path = "{wire.PYTHON}"
 policy = "host"
 uids = [65534]
 """)
-    return expected, profile
 
 
 def trial(peer, index, missing):

@@ -15,10 +15,12 @@ import (
 )
 
 func (o *owner) revoke() error {
-	o.until = 0
+	o.until, o.otherUntil = 0, 0
 	var err error
-	for _, l := range o.leases {
-		err = errors.Join(err, l.update(0))
+	for _, ls := range [][]routeLease{o.leases, o.otherLeases} {
+		for _, l := range ls {
+			err = errors.Join(err, l.update(0))
+		}
 	}
 	return err
 }
@@ -48,7 +50,8 @@ func (o *owner) mutate(r routing.RouteObject, add bool, fd int, proof *observati
 	if err != nil {
 		// A timeout or lost ACK does not prove that the mutation failed.
 		// In that case leave the pending intent for fail-closed recovery.
-		if errors.Is(err, unix.EEXIST) {
+		var rejection routing.RouteRejection
+		if errors.Is(err, unix.EEXIST) || o.ledger.Version == 3 && errors.As(err, &rejection) {
 			_, e := o.witness(witnessPacket{Kind: "cancel-mutation"})
 			err = errors.Join(err, e)
 		}
@@ -109,13 +112,17 @@ func (o *owner) retireRoutes() error {
 }
 
 func (o *owner) stage(ctx context.Context, p routing.Report) error {
+	return o.stageGeneration(ctx, &o.ledger.routeGeneration, &o.leases, p, "preparing", o.observe)
+}
+
+func (o *owner) stageGeneration(ctx context.Context, g *routeGeneration, leases *[]routeLease, p routing.Report, phase string, observe func() (observation, error)) error {
 	if p.Decision != "propose" {
 		return nil
 	}
-	desired := routing.DesiredObjects(o.g.Policy, p)
+	desired := routing.DesiredObjects(g.Policy, p)
 	for i := range desired {
 		if desired[i].Kind == "route" {
-			if err := o.record("preparing", "allocate closed route lease"); err != nil {
+			if err := o.record(phase, "allocate closed route lease"); err != nil {
 				return err
 			}
 			l, err := createLease()
@@ -123,13 +130,13 @@ func (o *owner) stage(ctx context.Context, p routing.Report) error {
 				return err
 			}
 			desired[i].Lease = l.Name
-			o.leases = append(o.leases, l)
-			o.ledger.Leases = append(o.ledger.Leases, l.leaseIdentity)
+			*leases = append(*leases, l)
+			g.Leases = append(g.Leases, l.leaseIdentity)
 		}
 	}
 	// No selector may see a partial table. Publish selectors only after
 	// readback of closed defaults, throws, and local exceptions.
-	o.ledger.Desired = desired
+	g.Desired = desired
 	for _, selectors := range []bool{false, true} {
 		for _, r := range desired {
 			if (r.Kind == "selector") != selectors {
@@ -138,11 +145,11 @@ func (o *owner) stage(ctx context.Context, p routing.Report) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := o.record("preparing", "exclusive add "+r.Kind); err != nil {
+			if err := o.record(phase, "exclusive add "+r.Kind); err != nil {
 				return err
 			}
 			fd := -1
-			for _, l := range o.leases {
+			for _, l := range *leases {
 				if l.Name == r.Lease {
 					if err := l.verify(); err != nil {
 						return err
@@ -152,11 +159,11 @@ func (o *owner) stage(ctx context.Context, p routing.Report) error {
 			}
 			var proof *observation
 			if selectors {
-				v, err := o.observe()
+				v, err := observe()
 				if err != nil {
 					return err
 				}
-				if v.generation != o.ledger.Generation || v.report.Decision != "propose" || !validDeadline(v.deadline) {
+				if v.generation != g.Generation || v.report.Decision != "propose" || !validDeadline(v.deadline) {
 					return errSuperseded
 				}
 				proof = &v
@@ -164,20 +171,25 @@ func (o *owner) stage(ctx context.Context, p routing.Report) error {
 			if err := o.mutate(r, true, fd, proof); err != nil {
 				return routing.ObjectError("add", r, err)
 			}
-			o.ledger.Installed = append(o.ledger.Installed, r)
-			if err := o.record("preparing", "acknowledged add "+r.Kind); err != nil {
+			g.Installed = append(g.Installed, r)
+			if err := o.record(phase, "acknowledged add "+r.Kind); err != nil {
 				return err
+			}
+			if phase == "switch-staging" && !selectors {
+				if _, err := observe(); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	v, err := o.observe()
+	v, err := observe()
 	if err != nil {
 		return err
 	}
-	if v.generation != o.ledger.Generation || v.report.Decision != "propose" || !validDeadline(v.deadline) {
+	if v.generation != g.Generation || v.report.Decision != "propose" || !validDeadline(v.deadline) {
 		return errSuperseded
 	}
-	o.ledger.Installed = v.seen
+	g.Installed = v.seen
 	return nil
 }
 
@@ -192,37 +204,61 @@ var errSuperseded = errors.New("routing observation superseded")
 var errProtection = errors.New("owner identity or protection verification failed")
 
 func (o *owner) observe() (observation, error) {
+	return o.observeGeneration(o.ledger.routeGeneration)
+}
+
+func (o *owner) observeGeneration(g routeGeneration) (observation, error) {
+	first, _, err := o.observePair(g, nil)
+	return first, err
+}
+
+func (o *owner) observePair(g routeGeneration, other *routeGeneration) (observation, observation, error) {
+	return o.observePairMark(g, other, o.ledger.Policy.Mark)
+}
+
+func (o *owner) observePairMark(g routeGeneration, other *routeGeneration, mark uint32) (observation, observation, error) {
+	fail := func(err error) (observation, observation, error) { return observation{}, observation{}, err }
 	started := routing.BootNow()
 	w, err := o.witness(witnessPacket{Kind: "barrier"})
 	if err != nil {
-		return observation{}, err
+		return fail(err)
 	}
-	if err = o.verifyProtection(); err != nil {
-		return observation{}, errors.Join(errProtection, err)
+	if err = o.verifyProtectionMark(mark); err != nil {
+		return fail(errors.Join(errProtection, err))
 	}
-	e, seen, err := o.liveEvidence(w.Deleted)
+	e, seen, err := o.liveEvidence(w)
 	end, endErr := o.witness(witnessPacket{Kind: "barrier"})
 	if endErr != nil {
-		return observation{}, endErr
+		return fail(endErr)
 	}
 	if w.Epoch != end.Epoch {
-		return observation{}, errSuperseded
+		return fail(errSuperseded)
+	}
+	if end.MutationPending {
+		return fail(fmt.Errorf("unresolved reserved routing mutation"))
 	}
 	if err != nil {
 		if !e.Stable && e.Boot == o.ledger.Boot && e.Namespace == o.ledger.NetworkNamespace {
-			return observation{}, errSuperseded
+			return fail(errSuperseded)
 		}
-		return observation{}, err
-	}
-	p := routing.Plan("guest", o.g.Policy, e)
-	if routing.CheckForeign(o.g.Policy, e) != nil {
-		p.Decision = "refuse"
+		return fail(err)
 	}
 	deadline := min(e.Deadline(), started+1_000_000_000)
 	if started == 0 {
 		deadline = 0
 	}
-	return observation{p, seen, sha256.Sum256([]byte(e.Generation())), w.Epoch, w.UplinkEpoch, deadline}, nil
+	generation := sha256.Sum256([]byte(e.Generation()))
+	makeObservation := func(g routeGeneration) observation {
+		uplinkEpoch := w.UplinkEpoch
+		if o.ledger.Version == 3 {
+			uplinkEpoch = w.SlotUplinkEpoch[g.Slot]
+		}
+		return observation{planGeneration(g, e), generationObjects(g, seen), generation, w.Epoch, uplinkEpoch, deadline}
+	}
+	if other != nil {
+		return makeObservation(g), makeObservation(*other), nil
+	}
+	return makeObservation(g), observation{}, nil
 }
 
 func validDeadline(deadline uint64) bool {
@@ -234,6 +270,16 @@ func (o *owner) reconcile(ctx context.Context) error {
 	// A racing or incomplete scan may leave the last bounded packet lease
 	// intact, but cannot supply an earlier admission decision to this caller.
 	o.current = routing.Report{}
+	if o.uncertain {
+		return fmt.Errorf("uncertain switch provenance; discard guest overlay")
+	}
+	if o.ledger.Other != nil && o.ledger.Phase == "switch-retiring" {
+		err := o.refreshSwitch(ctx)
+		if err != nil && err != errSuperseded {
+			return o.failSwitch(err)
+		}
+		return err
+	}
 	if o.ledger.Phase != "active" {
 		return fmt.Errorf("incomplete routing transaction; state retained")
 	}
@@ -243,6 +289,9 @@ func (o *owner) reconcile(ctx context.Context) error {
 			// A racing scan is not evidence that the route changed. Never
 			// extend its lease from here; admission checks the witness epoch.
 			return nil
+		}
+		if o.ledger.Version == 3 {
+			return o.failSwitch(err)
 		}
 		o.dirty = true
 		revokeErr := o.revoke()
@@ -269,6 +318,9 @@ func (o *owner) reconcile(ctx context.Context) error {
 			return err
 		}
 		o.ledger.Generation, o.ledger.Baseline = v.generation, v.report
+		if o.ledger.Version == 3 {
+			o.ledger.UplinkEpoch = v.uplinkEpoch
+		}
 		if usable {
 			if err = o.stage(ctx, v.report); err != nil {
 				if !errors.Is(err, errSuperseded) {
@@ -315,7 +367,7 @@ func (o *owner) reconcile(ctx context.Context) error {
 			return errors.Join(fmt.Errorf("route lease state changed outside renewal: %v", e), revokeErr)
 		}
 	}
-	if w, e := o.witness(witnessPacket{Kind: "renew", Epoch: v.epoch, Cap: v.deadline}); e != nil {
+	if w, e := o.witness(witnessPacket{Kind: "renew", Slot: o.ledger.Slot, Epoch: v.epoch, Cap: v.deadline}); e != nil {
 		if w.Kind == "stale" {
 			return nil
 		}
@@ -329,7 +381,7 @@ func (o *owner) reconcile(ctx context.Context) error {
 			return errors.Join(err, o.abortRenewal())
 		}
 	}
-	w, err := o.witness(witnessPacket{Kind: "renewed", Cap: v.deadline})
+	w, err := o.witness(witnessPacket{Kind: "renewed", Slot: o.ledger.Slot, Cap: v.deadline})
 	if err != nil || w.Epoch != v.epoch || !validDeadline(v.deadline) {
 		return errors.Join(err, o.abortRenewal())
 	}
@@ -344,7 +396,7 @@ func (o *owner) abortRenewal() error {
 	if err := o.revoke(); err != nil {
 		return err
 	}
-	_, err := o.witness(witnessPacket{Kind: "closed"})
+	_, err := o.witness(witnessPacket{Kind: "closed", Slot: o.ledger.Slot})
 	return err
 }
 
@@ -353,7 +405,7 @@ func (o *owner) admission() (routing.Report, uint64, error) {
 		return routing.Report{}, 0, fmt.Errorf("live guest policy not verified: %v", err)
 	}
 	now := routing.BootNow()
-	if now == 0 || now >= o.until || o.ledger.Phase != "active" || o.current.Decision != "verified" {
+	if now == 0 || now >= o.until || (o.ledger.Phase != "active" && o.ledger.Phase != "switch-retiring") || o.current.Decision != "verified" {
 		return refuse(nil)
 	}
 	if err := o.verifyProtection(); err != nil {
@@ -371,24 +423,39 @@ func (o *owner) admission() (routing.Report, uint64, error) {
 	if !validDeadline(o.until) {
 		return refuse(nil)
 	}
-	return o.current, o.ledger.Revision, nil
+	report := o.current
+	report.Policy = "guest" // broker and launch protocol remain fixed
+	return report, o.ledger.Revision, nil
 }
 
 func (o *owner) recover(ctx context.Context, w witnessPacket) error {
 	c := w.Checkpoint
 	r, b, id, err := decodeIssuance(c.Path)
 	if err != nil || sha256.Sum256(b) != c.Digest || r.Revision != c.Revision || id != c.File ||
-		c.Phase != "active" || r.Phase != "active" || r.Version != 2 {
+		c.Phase != r.Phase {
 		return fmt.Errorf("record does not match surviving active checkpoint: %v", err)
 	}
 	r.Policy.Accept = r.Acceptance
-	if r.UID != o.g.UID || r.GID != o.g.GID || !reflect.DeepEqual(r.Policy, o.g.Policy) {
+	if err = o.validateRecovery(r); err != nil {
+		return err
+	}
+	if r.UID != o.g.UID || r.GID != o.g.GID {
 		return fmt.Errorf("guest policy differs from checkpoint")
 	}
-	if !completeGeneration(r) {
+	if !completeGeneration(r.routeGeneration) {
 		return fmt.Errorf("incomplete active route generation")
 	}
 	o.ledger, o.ledgerPath, o.lastRecord, o.recordFile = r, c.Path, b, id
+	if r.Version == 3 {
+		if err = o.readHistory(c.Path); err != nil {
+			return err
+		}
+		for _, mark := range r.Issued {
+			if o.history[mark] {
+				return fmt.Errorf("checkpoint reuses a historically issued mark")
+			}
+		}
+	}
 	o.cgroup, err = checkedMount(guestCgroup, unix.CGROUP2_SUPER_MAGIC)
 	if err != nil {
 		return err
@@ -408,15 +475,17 @@ func (o *owner) recover(ctx context.Context, w witnessPacket) error {
 	if bpf.progFD, err = bpfCall(unix.BPF_PROG_GET_FD_BY_ID, &progID); err != nil {
 		return err
 	}
-	for _, id := range r.Leases {
-		l, err := openLease(id)
+	o.leases, o.until, err = adoptLeases(r.routeGeneration, w, r.Version == 3)
+	if err != nil {
+		return err
+	}
+	if r.Other != nil {
+		o.ledger.Other.Policy.Accept = r.Other.Acceptance
+		o.otherLeases, o.otherUntil, err = adoptLeases(*r.Other, w, true)
 		if err != nil {
 			return err
 		}
-		o.leases = append(o.leases, l)
-		if got, err := l.deadline(); err != nil || got != 0 && got != w.Cap && got != w.PendingCap {
-			return fmt.Errorf("route lease outside witnessed bound: %v", err)
-		}
+		return o.recoverSwitch(ctx, w)
 	}
 	if err = o.verifyProtection(); err != nil {
 		return err
@@ -433,7 +502,7 @@ func (o *owner) recover(ctx context.Context, w witnessPacket) error {
 	return o.reconcile(ctx)
 }
 
-func completeGeneration(r issuanceRecord) bool {
+func completeGeneration(r routeGeneration) bool {
 	if len(r.Desired) == 0 {
 		return len(r.Installed) == 0 && len(r.Leases) == 0
 	}

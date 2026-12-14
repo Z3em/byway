@@ -3,14 +3,14 @@
 Use a **fresh disposable offline Linux VM**. The guest runner requires
 root, `systemd-detect-virt`, Python 3, `ip`, `nft`, `unshare`, `nsenter`,
 `wg`, `mount`, veth, macvlan, WireGuard and LWT BPF kernel support, GNU coreutils and the
-[M3 amd64 kernel features](../../README.md#fixed-direct-policy-m3-disposable-linux-guest-only).
+[amd64 kernel features](../../README.md#direct-policy-disposable-linux-guest-only).
 Start with unused `/etc/byway` and `/run/byway`. It creates a temporary administrator configuration
 there. The test deliberately authorizes a Python interpreter for an isolated
 probe user. Do not copy that configuration onto a workstation.
 
 1. On a matching Linux architecture, build from the repository root with
    `CGO_ENABLED=0 go build -o /path/to/staging/byway .`.
-2. Copy `tests/guest/{run.sh,host.py,inventory.py,wire.py,direct.py,live.py}` and the repository's
+2. Copy `tests/guest/{run.sh,host.py,inventory.py,wire.py,direct.py,live.py,switch.py}` and the repository's
    `example.toml` and `example-policies.toml` into that staging directory. Present it
    read-only with execution enabled; preserve the binary's execute bits.
 3. As root in the guest, run `bash /mnt/run.sh` if mounted at `/mnt`.
@@ -66,3 +66,15 @@ timeout 90 unshare --net python3 -IBu /mnt/live.py supervisor
 The first two trials intentionally destroy the only on-disk recovery record.
 Require refusal and expired forwarding, then discard the overlay. Do not
 reconstruct the record or attempt to reclaim the remaining objects.
+
+`switch.py` runs dual-stack and IPv4-only replacement trials, then forces
+prepublication failure and incomplete retirement with private bind mounts.
+The interruption trial observes publication through the pinned classifier
+map, kills only the supervised worker and checks the surviving application's
+traffic. It does not supply recovery data. Read the recorded phase to tell
+which checkpoint was actually interrupted. For the destructive ownership
+test use another **fresh overlay** and discard it afterward:
+
+```sh
+timeout 90 unshare --net python3 -IBu /mnt/switch.py uncertain
+```

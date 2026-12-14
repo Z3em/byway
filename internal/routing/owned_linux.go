@@ -122,6 +122,13 @@ func (r RouteObject) Mutate(add bool) error {
 	return r.MutateProgram(add, -1)
 }
 
+// RouteRejection is a verified kernel rejection, not a missing or malformed
+// acknowledgement. Only the former permits cancelling a witnessed intent.
+type RouteRejection struct{ Err unix.Errno }
+
+func (e RouteRejection) Error() string { return e.Err.Error() }
+func (e RouteRejection) Unwrap() error { return e.Err }
+
 func (r RouteObject) MutateProgram(add bool, progFD int) error {
 	if add && r.Lease != "" && progFD < 0 {
 		return fmt.Errorf("missing verified route program")
@@ -150,8 +157,10 @@ func (r RouteObject) MutateProgram(add bool, progFD int) error {
 		binary.NativeEndian.Uint16(b[4:]) != unix.NLMSG_ERROR || binary.NativeEndian.Uint32(b[8:]) != 1 {
 		return fmt.Errorf("unverified routing acknowledgement")
 	}
-	if code := int32(binary.NativeEndian.Uint32(b[16:])); code != 0 {
-		return unix.Errno(-code)
+	if code := int32(binary.NativeEndian.Uint32(b[16:])); code > 0 || code < -4095 {
+		return fmt.Errorf("invalid routing acknowledgement errno")
+	} else if code != 0 {
+		return RouteRejection{unix.Errno(-code)}
 	}
 	return nil
 }
@@ -235,6 +244,16 @@ func SubtractOwned(e Inventory, rs []RouteObject) (Inventory, []RouteObject, err
 }
 
 func SubtractLive(e Inventory, rs []RouteObject, deleted [2]bool) (Inventory, []RouteObject, error) {
+	return subtractLive(e, rs, func(r RouteObject) bool { return deleted[r.Family] })
+}
+
+// SubtractSlots matches the complete owned inventory in one pass. Deletion
+// evidence for a device or family in one slot never excuses loss in the other.
+func SubtractSlots(e Inventory, rs []RouteObject, deleted map[uint32][2]bool) (Inventory, []RouteObject, error) {
+	return subtractLive(e, rs, func(r RouteObject) bool { return deleted[r.Table][r.Family] })
+}
+
+func subtractLive(e Inventory, rs []RouteObject, deleted func(RouteObject) bool) (Inventory, []RouteObject, error) {
 	if !e.Stable {
 		return e, nil, fmt.Errorf("unstable routing inventory")
 	}
@@ -264,12 +283,12 @@ func SubtractLive(e Inventory, rs []RouteObject, deleted [2]bool) (Inventory, []
 			// A deleted route is not adopted or mutated. The caller must
 			// independently verify the vacated reservation and reject any
 			// subsequent foreign addition, even one with the same name.
-			if r.Lease != "" && deleted[r.Family] {
+			if r.Lease != "" && deleted(r) {
 				continue
 			}
 			return e, nil, fmt.Errorf("missing or changed owned %s (family %d)", r.Kind, r.Family)
 		}
-		if r.Lease != "" && deleted[r.Family] {
+		if r.Lease != "" && deleted(r) {
 			return e, nil, fmt.Errorf("owned lease route appeared after witnessed deletion")
 		}
 		r.Seen = (*rows)[found]

@@ -76,7 +76,7 @@ func markInstructions(mapFD int) []bpfInstruction {
 	}
 }
 
-func (b *socketClassifier) prepare(mark uint32) error {
+func (b *socketClassifier) prepare(mark uint32, mutable bool) error {
 	create := [5]uint32{unix.BPF_MAP_TYPE_HASH, 4, 4, 1, 0}
 	fd, err := bpfCall(unix.BPF_MAP_CREATE, &create)
 	if err != nil {
@@ -92,9 +92,11 @@ func (b *socketClassifier) prepare(mark uint32) error {
 	if _, err = bpfCall(unix.BPF_MAP_UPDATE_ELEM, &elem); err != nil {
 		return err
 	}
-	mapFD := uint32(fd)
-	if _, err = bpfCall(unix.BPF_MAP_FREEZE, &mapFD); err != nil {
-		return err
+	if !mutable {
+		mapFD := uint32(fd)
+		if _, err = bpfCall(unix.BPF_MAP_FREEZE, &mapFD); err != nil {
+			return err
+		}
 	}
 	insns := markInstructions(fd)
 	license := [4]byte{'G', 'P', 'L', 0}
@@ -156,12 +158,8 @@ func (b socketClassifier) checkMapProgram(mark uint32) (uint32, uint32, error) {
 	if m[0] != unix.BPF_MAP_TYPE_HASH || m[1] == 0 || m[2] != 4 || m[3] != 4 || m[4] != 1 || m[5] != 0 {
 		return 0, 0, fmt.Errorf("unexpected classifier map shape")
 	}
-	var key, value uint32
-	lookup := struct {
-		fd, pad    uint32
-		key, value *uint32
-	}{uint32(b.mapFD), 0, &key, &value}
-	if _, err := bpfCall(unix.BPF_MAP_LOOKUP_ELEM, &lookup); err != nil {
+	value, err := b.mark()
+	if err != nil {
 		return 0, 0, err
 	}
 	if value != mark {
@@ -183,6 +181,27 @@ func (b socketClassifier) checkMapProgram(mark uint32) (uint32, uint32, error) {
 		return 0, 0, fmt.Errorf("classifier program/map relationship mismatch")
 	}
 	return m[1], p.id, nil
+}
+
+func (b socketClassifier) mark() (uint32, error) {
+	var key, value uint32
+	lookup := struct {
+		fd, pad    uint32
+		key, value *uint32
+	}{uint32(b.mapFD), 0, &key, &value}
+	_, err := bpfCall(unix.BPF_MAP_LOOKUP_ELEM, &lookup)
+	return value, err
+}
+
+func (b socketClassifier) publish(mark uint32) error {
+	var key uint32
+	update := struct {
+		fd, pad    uint32
+		key, value *uint32
+		flags      uint64
+	}{uint32(b.mapFD), 0, &key, &mark, unix.BPF_EXIST}
+	_, err := bpfCall(unix.BPF_MAP_UPDATE_ELEM, &update)
+	return err
 }
 
 func querySocketHook(cgroup int, want uint32) error {

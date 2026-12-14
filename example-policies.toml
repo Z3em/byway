@@ -20,3 +20,29 @@ overrides = []
 
 # Optional [policies.guest.accept] maps each individual unknown ID to its
 # fingerprint from a previous matching plan. Review the reason before opting in.
+
+# Alternative named reservations for a version 2 guest profile. Use in a
+# separate trial, with fresh marks. Run --plan a1, --plan b1 and --plan a2
+# independently and install each policy's own reviewed [policies.NAME.accept]
+# entries. These declarations alone are not authorization to switch.
+#
+# [policies.a1]
+# interface = "a"
+# mark = 0xb710
+# table = 707
+# priorities = [17070, 17071, 17072]
+# accept_scope = 2
+#
+# [policies.b1]
+# interface = "b"
+# mark = 0xb711
+# table = 708
+# priorities = [17080, 17081, 17082]
+# accept_scope = 2
+#
+# [policies.a2]
+# interface = "a"
+# mark = 0xb712
+# table = 707
+# priorities = [17070, 17071, 17072]
+# accept_scope = 2

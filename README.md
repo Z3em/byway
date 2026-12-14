@@ -2,7 +2,7 @@
 
 Byway is an unprivileged Linux launcher for administrator-configured
 applications. `host` uses the caller's ambient networking and does not
-change network settings. The fixed `direct` policy is for disposable guest
+change network settings. The `direct` policy is for disposable guest
 testing only and requires two independent administrator processes.
 Legacy configurations are rejected, not translated or silently downgraded.
 
@@ -153,7 +153,7 @@ its evidence limits rather than automatically copying its fingerprints.
 In `/etc/byway/config.toml` add an app with `policy = "direct"`,
 `profile = "guest"`, `uids = [65534]`, and a trusted native ELF `path`.
 Use an ordinary root-owned Byway binary (e.g. `/usr/local/bin/byway`); both
-administrator commands must run the same installed executable. The guest
+service and control commands must run the same installed executable. The guest
 caller and child must match the administrator's `uid` and `gid` and have
 no supplementary groups. Direct children start in `/` and receive only
 `PATH=/usr/bin:/bin` and `LANG=C`.
@@ -209,7 +209,7 @@ and wait for `byway: broker ready`. The owner records issuance in
 `/run/byway`, which must not be deleted or reset within the guest boot.
 A retired mark cannot be reused. A later guest trial in the same boot
 needs a fresh reservation and verified retirement of all previous trials.
-The CLI syntax is unchanged. Before release, the status stream prints
+The app-launch CLI syntax is unchanged. Before release, the status stream prints
 `byway: policy direct profile guest ` followed by a JSON policy report
 with effective families and accepted assumptions. This is verified
 admission state, not a delivery guarantee or exec success. Use `--status-fd N`
@@ -226,8 +226,61 @@ owner SIGTERM for verified teardown. Wait for
 Stopping or restarting the broker
 does not touch networking. A non-quiescent or uncertain owner shutdown
 does not authorize cleanup or adoption; discard the guest overlay, not
-the ledger. No cold adoption, desktop trial, interface switching, or
-forced `host` fallback is supported.
+the ledger. No cold adoption, desktop trial, or forced `host` fallback is
+supported.
+
+### Switching the guest policy
+
+The fixed version 1 profile above does not allow switching. For a separate
+disposable guest trial, use a version 2 profile and agreed reservations:
+
+```toml
+version = 2
+reserved = true
+uid = 65534
+gid = 65534
+initial = "a1"
+selections = ["a1", "b1", "a2"]
+```
+
+Define each selection independently in root-owned `/etc/byway/policies.toml`.
+Each needs a unique nonzero mark, an interface, `accept_scope = 2`, and its
+own concrete acceptance entries reviewed with `byway --plan NAME` before
+starting the owner. Never copy a fingerprint between names, even on the
+same interface. The 2–64 selections must use exactly two disjoint slots (table
+and all three priorities); for instance, `a1` and `a2` can share a slot,
+with `b1` in the other. The owner checks both slots and does not permit
+policy overrides, split defaults, or changes to the resolved profile while
+it runs. Another uplink's rules and routes remain foreign evidence to the
+named plan; a material change can invalidate that plan's acceptance.
+
+From the same guest namespaces, root can run:
+
+```sh
+byway --status guest
+byway --switch guest b1
+byway --switch guest a2
+```
+
+These commands use authenticated peers on the protected owner socket. They
+report a JSON object with `selection`, `verified`, `cleanup`, `outcome`,
+`report` (when verified), and an `error` on failure. A nonzero switch
+exit can still report a verified selection: a refusal can preserve the
+old policy, or publication can succeed with `cleanup: "incomplete"`.
+The owner retries verified cleanup before that slot can be reused.
+An issued mark cannot be reused, including when staging failed. Do not
+remove the issuance record to get around exhaustion or incomplete cleanup.
+
+The owner stages the replacement with closed route leases and journals both
+inventories before replacing the classifier's mark. Running applications
+keep their existing process and create newly marked sockets after publication.
+Existing sockets keep their original mark, even if they first send later;
+they may stop working or follow ambient routing after retirement, but do
+not migrate to the new direct path. When the worker dies at publication
+and the supervisor survives, recovery uses the prepared checkpoint and
+live readback to keep the old selection or finish the new one without
+publishing again. `cleanup: "uncertain"` is not authorization to remove
+residue; discard the overlay if ownership cannot be verified.
 
 ## What happens if the network changes or the policy owner stops?
 

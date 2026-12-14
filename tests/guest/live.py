@@ -160,30 +160,40 @@ def stopped(pid):
         os.kill(pid, signal.SIGCONT)
 
 
-def remove_deadlines():
-    # Guest amd64 SYS_bpf. Read and remove only the two active deadline
-    # entries, never write authorization or touch the classifier map.
+@contextmanager
+def pinned_entry(name, value, *, remove=False):
+    # Guest amd64 SYS_bpf. Read key zero; only the deadline-loss test
+    # deletes entries. Never write authorization or change classification.
     syscall = ctypes.CDLL(None, use_errno=True).syscall
     def bpf(cmd, attr):
         result = syscall(321, cmd, attr, len(attr))
         if result < 0:
             raise OSError(ctypes.get_errno(), "guest BPF lease check")
         return result
+    path = ctypes.create_string_buffer(f"/sys/fs/bpf/byway-guest/{name}".encode())
+    fd = bpf(7, struct.pack("QII", ctypes.addressof(path), 0, 0))
+    try:
+        key = ctypes.c_uint32()
+        attr = struct.pack("IIQQ", fd, 0, ctypes.addressof(key), ctypes.addressof(value))
+        def read():
+            bpf(1, attr)
+            return value.value
+        yield read
+        if remove:
+            assert name.endswith("_map")
+            bpf(3, attr[:16])
+    finally:
+        os.close(fd)
+
+
+def remove_deadlines():
     names = generations()
     assert len(set(names)) == len(names) == 2
     deadlines = []
     for name in names:
         assert len(name) == 34 and name.startswith("bw") and len(bytes.fromhex(name[2:])) == 16
-        path = ctypes.create_string_buffer(f"/sys/fs/bpf/byway-guest/{name}_map".encode())
-        fd = bpf(7, struct.pack("QII", ctypes.addressof(path), 0, 0))
-        try:
-            key, value = ctypes.c_uint32(), ctypes.c_uint64()
-            attr = struct.pack("IIQQ", fd, 0, ctypes.addressof(key), ctypes.addressof(value))
-            bpf(1, attr)
-            deadlines.append(value.value)
-            bpf(3, attr[:16])
-        finally:
-            os.close(fd)
+        with pinned_entry(name + "_map", ctypes.c_uint64(), remove=True) as read:
+            deadlines.append(read())
     return min(deadlines)
 
 
