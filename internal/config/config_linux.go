@@ -108,10 +108,13 @@ func parseConfig(data string) (map[string]app, error) {
 const guestConfigPath = "/etc/byway/guest.toml"
 
 type GuestProfile struct {
-	UID, GID   uint32
-	Policy     DirectPolicy
-	Initial    string
-	Selections []Selection
+	UID, GID       uint32
+	Policy         DirectPolicy
+	Initial        string
+	Selections     []Selection
+	V3             bool `json:"-"`
+	PreserveGroups bool `json:"-"`
+	Desktop        bool `json:"-"`
 }
 
 type Selection struct {
@@ -142,20 +145,35 @@ func parseGuestWithPolicies(data string, load func() (map[string]DirectPolicy, e
 	}
 	uid, uok := Uint32(m["uid"])
 	gid, gok := Uint32(m["gid"])
-	if (m["version"] != int64(1) && m["version"] != int64(2)) || m["reserved"] != true ||
+	if (m["version"] != int64(1) && m["version"] != int64(2) && m["version"] != int64(3)) || m["reserved"] != true ||
 		!uok || !gok || uid == 0 || gid == 0 || uid == ^uint32(0) || gid == ^uint32(0) {
-		return g, fmt.Errorf("guest requires version 1 or 2, explicit reservation and non-root uid/gid")
+		return g, fmt.Errorf("guest requires version 1, 2 or 3, explicit reservation and non-root uid/gid")
 	}
 	g.UID, g.GID = uid, gid
 	version := m["version"]
 	for _, k := range []string{"version", "reserved", "uid", "gid"} {
 		delete(m, k)
 	}
-	if version == int64(2) {
+	if version == int64(2) || version == int64(3) {
+		g.V3 = version == int64(3)
+		if g.V3 {
+			for _, opt := range []struct {
+				key, value string
+				enable     *bool
+			}{{"supplementary_groups", "preserve", &g.PreserveGroups}, {"environment", "desktop", &g.Desktop}} {
+				if v, present := m[opt.key]; present {
+					if v != opt.value {
+						return g, fmt.Errorf("unsupported guest %s", opt.key)
+					}
+					*opt.enable = true
+					delete(m, opt.key)
+				}
+			}
+		}
 		initial, _ := m["initial"].(string)
 		names, _ := m["selections"].([]any)
-		if load == nil || uid != 65534 || gid != 65534 || len(m) != 2 || !ValidPolicyName(initial) || len(names) < 2 || len(names) > 64 {
-			return g, fmt.Errorf("invalid version 2 guest profile")
+		if load == nil || !g.V3 && (uid != 65534 || gid != 65534) || len(m) != 2 || !ValidPolicyName(initial) || len(names) < 2 || len(names) > 64 {
+			return g, fmt.Errorf("invalid named guest profile")
 		}
 		policies, err := load()
 		if err != nil {

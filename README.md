@@ -174,8 +174,9 @@ In `/etc/byway/config.toml` add an app with `policy = "direct"`,
 Use an ordinary root-owned Byway binary (e.g. `/usr/local/bin/byway`); both
 service and control commands must run the same installed executable. The guest
 caller and child must match the administrator's `uid` and `gid` and have
-no supplementary groups. Direct children start in `/` and receive only
-`PATH=/usr/bin:/bin` and `LANG=C`.
+no supplementary groups by default. Direct children start in `/` and by
+default receive only `PATH=/usr/bin:/bin` and `LANG=C`. See the separate
+[session opt-ins](#desktop-session-profile).
 
 Create a separate root-owned, non-writable-by-users `/etc/byway/guest.toml`:
 
@@ -216,7 +217,7 @@ user, mount, PID, cgroup and network namespaces for both services and the
 caller, with the initial cgroup namespace. The administrator commands
 need root privileges in the guest, including for peer process inspection.
 Use trusted native `ip` and `nft` for M2 evidence. The owner accepts stock
-routing rules and a bounded late WireGuard default pair, not general VPN
+routing rules and a bounded late WireGuard/AmneziaWG default pair, not general VPN
 routing, split defaults or arbitrary policy rules. The guest kernel must
 support LWT output BPF and its boot-time clock helper. The owner stages marked
 `main`-without-default and direct selectors only for ready families and
@@ -331,6 +332,46 @@ and the supervisor survives, recovery uses the prepared checkpoint and
 live readback to keep the old selection or finish the new one without
 publishing again. `cleanup: "uncertain"` is not authorization to remove
 residue; discard the overlay if ownership cannot be verified.
+
+### Desktop session profile
+
+For trials with an ordinary user, use `version = 3` in `guest.toml` with
+the same named selections as version 2. Set `uid` and `gid` to the intended
+non-root user's numeric IDs, and authorize that UID in `config.toml`.
+These two optional settings are independent:
+
+```toml
+supplementary_groups = "preserve"
+environment = "desktop"
+```
+
+`preserve` copies the connecting session's actual supplementary groups,
+not the broker's groups or an account-database lookup. Group 0, more than
+256 entries, missing evidence or a mismatch cause refusal. Omitting it
+requires an empty supplementary group list.
+
+`desktop` supplies selected variables only at the target's exec:
+`HOME`, `USER`, `LOGNAME`, `XAUTHORITY`, local `DISPLAY` (e.g. `:0`),
+`WAYLAND_DISPLAY` (`wayland-N`), `XDG_RUNTIME_DIR` (`/run/user/UID`),
+`DBUS_SESSION_BUS_ADDRESS` (`unix:path=/run/user/UID/bus`), `LANG` and
+standard `LC_*` locale categories. Other variables are not forwarded;
+`PATH` stays fixed. Unsupported values for selected variables cause
+refusal (4 KiB per value, 16 KiB total encoded). This is not a login
+session or a way to move an already running GUI application. Omit this
+option for command-line probes that do not need a desktop session.
+
+The routing checks recognize the kernel link kinds `wireguard` and
+`amneziawg` under the same narrow conditions. This does **not** establish
+compatibility with every `wg-quick` or `awg-quick` setup. Extra rules can
+still block startup. Firewall behavior outside the planner's model needs
+individual review; opaque interactions retain full-inventory fingerprints,
+so a network change may require renewed review. Never remove foreign rules
+to make a proposed selection pass.
+
+### Optional runit supervision
+
+See the [disabled service templates](contrib/runit/README.md). These are
+for isolated testing, not automatic startup or desktop activation.
 
 ## What happens if the network changes or the policy owner stops?
 

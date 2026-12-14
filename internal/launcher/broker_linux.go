@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -145,7 +146,8 @@ func runBroker() error {
 }
 
 func brokerLaunch(conn int, g config.GuestProfile) (released *os.Process, detach bool, err error) {
-	if _, err = verifyPeer(conn, g.UID, g.GID, false); err != nil {
+	_, groups, err := verifyPeerGroups(conn, g.UID, g.GID, false, g.PreserveGroups)
+	if err != nil {
 		return
 	}
 	// Peek only the request kind/metadata through the normal bounded decoder;
@@ -168,7 +170,11 @@ func brokerLaunch(conn int, g config.GuestProfile) (released *os.Process, detach
 	if err = config.ValidateTarget(path); err != nil {
 		return
 	}
-	args := []string{"/proc/self/exe", "--internal-gate", path}
+	args := []string{"/proc/self/exe", "--internal-gate"}
+	if g.Desktop {
+		args = append(args, "--desktop")
+	}
+	args = append(args, path)
 	for _, b := range req.Args {
 		s := string(b)
 		if strings.ContainsRune(s, 0) {
@@ -189,14 +195,18 @@ func brokerLaunch(conn int, g config.GuestProfile) (released *os.Process, detach
 	if _, err = verifyPeer(owner, 0, 0, true); err != nil {
 		return
 	}
-	if err = sendPacket(owner, packet{Kind: "offer"}); err != nil {
+	authority := launchAuthority(g)
+	if err = sendPacket(owner, packet{Kind: "offer", Snapshot: authority}); err != nil {
 		return
 	}
-	_, fds, err := expectPacket(owner, "cgroup", 1, admitTimeout)
+	offer, fds, err := expectPacket(owner, "cgroup", 1, admitTimeout)
 	if err != nil {
 		return
 	}
 	defer closeFDs(fds)
+	if offer.Snapshot != authority {
+		return nil, detach, fmt.Errorf("broker and owner guest profiles differ")
+	}
 	var fs unix.Statfs_t
 	if unix.Fstatfs(fds[0], &fs) != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
 		return nil, detach, fmt.Errorf("invalid owner cgroup descriptor")
@@ -206,7 +216,7 @@ func brokerLaunch(conn int, g config.GuestProfile) (released *os.Process, detach
 	if err != nil {
 		return
 	}
-	defer unix.Close(gate[0])
+	defer func() { _ = unix.Close(gate[0]) }()
 	gateChild := os.NewFile(uintptr(gate[1]), "gate")
 	defer gateChild.Close()
 	var pipe [2]int
@@ -238,11 +248,28 @@ func brokerLaunch(conn int, g config.GuestProfile) (released *os.Process, detach
 			defer files[i].Close()
 		}
 	}
+	childFiles := append(files, gateChild, execChild)
+	var desktopChild *os.File
+	desktopPeer := -1
+	if g.Desktop {
+		pair, e := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+		if e != nil {
+			return nil, detach, e
+		}
+		desktopPeer = pair[0]
+		defer func() { _ = unix.Close(desktopPeer) }()
+		desktopChild = os.NewFile(uintptr(pair[1]), "desktop gate")
+		defer desktopChild.Close()
+		childFiles = append(childFiles, desktopChild)
+	}
+	if err = checkLaunchAuthority(authority); err != nil {
+		return
+	}
 	pidfd := -1
 	p, err := os.StartProcess("/proc/self/exe", args, &os.ProcAttr{
-		Dir: "/", Env: gateEnv, Files: append(files, gateChild, execChild),
+		Dir: "/", Env: gateEnv, Files: childFiles,
 		Sys: &syscall.SysProcAttr{Setsid: true, UseCgroupFD: true, CgroupFD: fds[0], PidFD: &pidfd,
-			Credential: &syscall.Credential{Uid: g.UID, Gid: g.GID}},
+			Credential: &syscall.Credential{Uid: g.UID, Gid: g.GID, Groups: groups}},
 	})
 	if err != nil {
 		return
@@ -253,6 +280,9 @@ func brokerLaunch(conn int, g config.GuestProfile) (released *os.Process, detach
 	}
 	_ = gateChild.Close()
 	_ = execChild.Close()
+	if desktopChild != nil {
+		_ = desktopChild.Close()
+	}
 	committed := false
 	defer func() {
 		if !committed {
@@ -264,9 +294,22 @@ func brokerLaunch(conn int, g config.GuestProfile) (released *os.Process, detach
 	if _, _, err = expectPacket(gate[0], "gated", 0, admitTimeout); err != nil {
 		return
 	}
+	if g.Desktop {
+		err = sendPacket(conn, packet{Kind: "desktop"}, desktopPeer)
+		_ = unix.Close(desktopPeer)
+		desktopPeer = -1
+		if err != nil {
+			return
+		}
+		if _, _, err = expectPacket(gate[0], "desktop-ready", 0, admitTimeout); err != nil {
+			return
+		}
+	}
 	if err = sendPacket(owner, packet{Kind: "child", PID: p.Pid, App: req.App, Target: path}, pidfd, gate[0], conn); err != nil {
 		return
 	}
+	_ = unix.Close(gate[0])
+	gate[0] = -1
 	report, _, err := expectPacket(owner, "verified", 0, admitTimeout)
 	if err != nil {
 		return
@@ -349,14 +392,17 @@ func confirmExec(fd int) error {
 }
 
 func runGate(args []string) {
+	desktop := len(args) > 0 && args[0] == "--desktop"
+	if desktop {
+		args = args[1:]
+	}
 	if len(args) == 0 || !config.CanonicalPath(args[0]) {
 		return
 	}
 	cred, err := unix.GetsockoptUcred(3, unix.SOL_SOCKET, unix.SO_PEERCRED)
-	groups, gerr := unix.Getgroups()
 	nnp, nerr := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0)
 	typ, terr := unix.GetsockoptInt(3, unix.SOL_SOCKET, unix.SO_TYPE)
-	if err != nil || cred.Uid != 0 || cred.Gid != 0 || gerr != nil || len(groups) != 0 ||
+	if err != nil || cred.Uid != 0 || cred.Gid != 0 ||
 		nerr != nil || nnp != 1 || terr != nil || typ != unix.SOCK_SEQPACKET {
 		return
 	}
@@ -369,7 +415,19 @@ func runGate(args []string) {
 	if err = sendPacket(3, packet{Kind: "gated"}); err != nil {
 		return
 	}
-	if _, _, err = expectPacket(3, "go", 0, 2*admitTimeout); err != nil {
+	env := gateEnv
+	if desktop {
+		env, err = receiveDesktop(5, uint32(unix.Getuid()))
+		if err != nil || sendPacket(3, packet{Kind: "desktop-ready"}) != nil {
+			return
+		}
+	}
+	goPacket, _, err := expectPacket(3, "go", 0, 2*admitTimeout)
+	if err != nil || !validGroups(goPacket.Groups) {
+		return
+	}
+	groups, err := unix.Getgroups()
+	if err != nil || !slices.EqualFunc(groups, goPacket.Groups, func(a int, b uint32) bool { return uint32(a) == b }) {
 		return
 	}
 	_ = unix.Close(3)
@@ -379,7 +437,7 @@ func runGate(args []string) {
 	if _, err = unix.Write(4, []byte{1}); err != nil {
 		return
 	}
-	if err = syscall.Exec(args[0], args, gateEnv); err != nil {
+	if err = syscall.Exec(args[0], args, env); err != nil {
 		_, _ = unix.Write(4, []byte(err.Error()))
 	}
 }

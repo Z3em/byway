@@ -2,7 +2,7 @@
 
 Use a **fresh disposable offline Linux VM**. The guest runner requires
 root, `systemd-detect-virt`, Python 3, `ip`, `nft`, `unshare`, `nsenter`,
-`wg`, `mount`, veth, macvlan, WireGuard and LWT BPF kernel support, GNU coreutils and the
+`wg`, `/usr/bin/nslookup`, `mount`, veth, macvlan, WireGuard and LWT BPF kernel support, GNU coreutils and the
 [amd64 kernel features](../../README.md#direct-policy-disposable-linux-guest-only).
 Start with unused `/etc/byway` and `/run/byway`. It creates a temporary administrator configuration
 there. The test deliberately authorizes a Python interpreter for an isolated
@@ -10,7 +10,7 @@ probe user. Do not copy that configuration onto a workstation.
 
 1. On a matching Linux architecture, build from the repository root with
    `CGO_ENABLED=0 go build -o /path/to/staging/byway .`.
-2. Copy `tests/guest/{run.sh,host.py,inventory.py,wire.py,direct.py,live.py,switch.py}` and the repository's
+2. Copy `tests/guest/run.sh`, all `tests/guest/*.py` and the repository's
    `example.toml` and `example-policies.toml` into that staging directory. Present it
    read-only with execution enabled; preserve the binary's execute bits.
 3. As root in the guest, run `bash /mnt/run.sh` if mounted at `/mnt`.
@@ -82,3 +82,11 @@ test use another **fresh overlay** and discard it afterward:
 ```sh
 timeout 90 unshare --net python3 -IBu /mnt/switch.py uncertain
 ```
+
+`desktop.py` uses synthetic session data and real Linux supplementary
+groups. It applies quick-style rules in the isolated client namespace,
+then asks a fixture-only DNS server on the peer for the source of a TXT
+request. `egress.test.` never goes to the system or an external resolver.
+The tunnel is WireGuard, not a test of the AmneziaWG kernel module. The
+[runit templates](../../contrib/runit/README.md) require a separate guest
+with runit tools and are not enabled by `run.sh`.

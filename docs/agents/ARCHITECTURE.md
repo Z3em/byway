@@ -1,15 +1,8 @@
-# Byway architecture — v4
+# Byway architecture — v5
 
-**Implemented on `dev`: M1 `host`, M2 planning and M3 fixed `direct` in a disposable guest.**
-The unprivileged CLI handles `host` directly. M3 separates the broker
-and owner but does not yet reconcile live routes, recover the owner or
-switch uplinks. See the [milestone results](IMPLEMENTATION.md).
-This revision updates [v3](archive/ARCHITECTURE-v3.md) with the approved
-[direct-route lease](#policy-manager-failure). It retains v3's administrator
-opt-in, destination rules and supervised recovery. Where these differ from the
-[original handoff](HANDOFF.md#accepted-product-contract), this revision
-takes precedence. No implementation or desktop activation is implied.
-See the [implementation plan](IMPLEMENTATION.md) for milestones and checks.
+This revision extends [v4](archive/ARCHITECTURE-v4.md) with opt-in desktop
+credentials and session data. The [implementation plan](IMPLEMENTATION.md)
+records tested scope. Desktop activation and migration are separate decisions.
 
 ## Contract and ownership
 
@@ -43,6 +36,35 @@ Preserve local, connected and scoped link-local treatment. No spare
 address, exclusive uplink, Byway NAT or `notrack`. Admission is strict,
 delivery best effort: traffic may fail or use ambient policy when direct
 routing stops working. A successful launch or switch is not wire evidence.
+
+### Desktop launch boundary
+
+Version 3 retains one administrator-selected UID/GID and the two-slot
+publication protocol. Supplementary groups and session environment are
+independent opt-ins, disabled by default. Bind them to the verified profile.
+Older profiles keep their original interpretation. This is still a
+cooperative same-UID launcher, not a sandbox or an account login service.
+
+- Use the kernel credentials of the original connection, never a caller's
+  group claims or an account database. Corroborate `SO_PEERGROUPS` against
+  the living peer's credentials with pidfd and namespace checks. Reject
+  GID zero, invalid IDs, incomplete or excessive evidence. Preserve actual
+  multiplicity. Independently compare the gated child at admission and
+  immediately before release. Never inherit the broker's groups.
+- Keep user session data out of privileged packet payloads, logs, records,
+  gate arguments and process startup environments. Transfer a bounded
+  allowlist directly between the CLI and the unprivileged gate; only the
+  target's exec receives it. No arbitrary environment import, descriptor
+  passing to the app, remote displays or general bus transports.
+- Recognize `wireguard` and `amneziawg` link kinds only under the same
+  positively checked default-only routing shape. A name, a tool's origin
+  or an empty table is not authorization. Do not waive extra unresolved
+  forwarding rules or exempt a firewall table by name. Keep opaque nftables
+  interactions bound to the full reviewed evidence.
+- The administrator provisions bpffs. Runit services start disabled.
+  Run the owner supervisor once, not in an external cold-restart loop.
+  Only the surviving supervisor can restart its worker. Broker restart is
+  independent. Service scripts never manufacture acceptance or clean residue.
 
 ### Routing scope
 

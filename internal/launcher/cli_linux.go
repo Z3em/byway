@@ -304,7 +304,21 @@ func directCLI(in invocation, status int) (int, error) {
 	if err = sendPacket(conn, p, streams...); err != nil {
 		return 125, err
 	}
-	report, _, err := expectPacket(conn, "verified", 0, admitTimeout)
+	report, fds, err := recvPacket(conn, -1, admitTimeout)
+	if err == nil && report.Kind == "desktop" && len(fds) == 1 {
+		if err = sendDesktop(fds[0]); err != nil {
+			return 125, err
+		}
+		report, _, err = expectPacket(conn, "verified", 0, admitTimeout)
+	} else {
+		closeFDs(fds)
+		if err == nil && (report.Kind != "verified" || len(fds) != 0) {
+			if report.Kind == "error" && len(fds) == 0 {
+				return 125, fmt.Errorf("admission: %s", report.Error)
+			}
+			return 125, fmt.Errorf("invalid direct admission response")
+		}
+	}
 	if err != nil {
 		return 125, err
 	}

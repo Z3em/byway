@@ -29,8 +29,30 @@ func guestSnapshot(g config.GuestProfile) string {
 	for i, s := range g.Selections {
 		accept[i] = s.Policy.Accept
 	}
-	h := sha256.Sum256([]byte(marshalReport([]any{g, accept})))
+	authority := []any{g, accept}
+	if g.V3 {
+		authority = append(authority, 3, g.PreserveGroups, g.Desktop)
+	}
+	h := sha256.Sum256([]byte(marshalReport(authority)))
 	return hex.EncodeToString(h[:])
+}
+
+func launchAuthority(g config.GuestProfile) string {
+	// The separate launch digest also includes inline v1 acceptance, which
+	// wasn't part of the legacy named-selection snapshot serialization.
+	h := sha256.Sum256([]byte(marshalReport([]any{guestSnapshot(g), g.Policy.Accept})))
+	return hex.EncodeToString(h[:])
+}
+
+func checkLaunchAuthority(want string) error {
+	g, err := config.LoadGuest()
+	if err != nil {
+		return err
+	}
+	if launchAuthority(g) != want {
+		return fmt.Errorf("guest launch profile changed; refusing admission")
+	}
+	return nil
 }
 
 func validateSnapshot(r issuanceRecord, g config.GuestProfile) error {

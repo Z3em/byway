@@ -1,8 +1,8 @@
-# Byway implementation plan — v2
+# Byway implementation plan — v3
 
-**M1–M6 implemented and guest-tested. Desktop activation is separate.** [Architecture v4](ARCHITECTURE.md)
-defines behavior. This updates [plan v1](archive/IMPLEMENTATION-v1.md)
-with M4's approved outage limits. The [handoff](HANDOFF.md)
+**Desktop activation is separate.** [Architecture v5](ARCHITECTURE.md)
+defines behavior. This extends [plan v2](archive/IMPLEMENTATION-v2.md)
+with M7 desktop compatibility work. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
 not tests of the successor.
 
@@ -148,7 +148,7 @@ and module verification passed. The owner follows one configured interface;
 administrative switching remains M5. Rollback baseline: `02b8761`. Reverting
 code does not retire kernel objects. Discard uncertain guest overlays.
 
-**Option B approved, implementation pending.** [Owner outage trials](OUTAGE.md)
+[Owner outage trials](OUTAGE.md)
 reproduced stale next-hop use with the normal M3 binary and tested
 alternative lookups. No tested option met both arbitrary uplink selection
 and continuous freshness without another source of authoritative routes.
@@ -238,6 +238,44 @@ verified shutdown. Review installation, supervision, upgrades, removal,
 operator diagnostics and recovery instructions. Document supported and
 unsupported configurations. A desktop Wi-Fi/Ethernet trial with the VPN
 running requires separate approval; do not adopt historical state.
+
+## M7 — Desktop compatibility in isolation
+
+**Result:** Both builds passed 102 normal-binary checks each on Ubuntu
+26.04 amd64, including guest suspend, plus four independent destructive
+trials per build. Linux 7.0 emits a trailing space even for an empty
+`Groups:` vector; the strict parser and tests cover both empty forms.
+The [desktop fixture](../../tests/guest/desktop.py) verified a non-guest
+UID, actual supplementary membership, filtered session data, stale broker
+refusal and supervised recovery after switching. The guest TXT responder
+distinguished direct and ordinary sources without external traffic.
+
+An additional offline Ubuntu guest ran the [service templates](../../contrib/runit/README.md)
+under `runsv` from Ubuntu runit 2.3.0. Missing bpffs refused before issuance;
+a private, protected bpffs mount allowed one-shot owner startup, authenticated
+status, independent broker restart and verified teardown. This was not a
+Void boot test. Unit, race, vet, build and module checks passed.
+
+The AmneziaWG kind was tested with synthetic inventory, **not** a loaded
+AmneziaWG module. The wire test uses real WireGuard with synthetic quick-style
+hooks. Unknown nft interactions remain individually reviewed assumptions.
+Extra RPDB lookups, including lookups into presently empty tables, still
+block startup. Real desktop routing, GUI session compatibility and physical
+egress remain unverified. Do not equate public IP with interface identity.
+
+Preserve strict v1/v2 behavior. Add a v3 opt-in for real non-root session
+groups and local desktop environment. Verify the final child, not only
+its request. Check strict defaults, empty and duplicate groups, bounded
+refusals, foreground and detached execution, descriptor closure and profile
+consistency. Never transfer desktop state through a privileged environment.
+
+Test the same narrow WG/AWG forwarding shape, rejecting unrelated link
+kinds and unsupported rules. The upstream [awg-quick Linux script](https://github.com/amnezia-vpn/amneziawg-tools/blob/master/src/wg-quick/linux.bash)
+requests `type amneziawg`. Exercise synthetic quick-style rules, real
+WireGuard, and a guest-only DNS TXT echo across A → B → A. Run disabled
+runit templates against protected bpffs. No desktop mutation, external
+DNS, automatic approvals or import of historical configuration.
+Rollback baseline `71ece9c`; use a fresh overlay, not a live downgrade.
 
 ## Verification and rollback
 

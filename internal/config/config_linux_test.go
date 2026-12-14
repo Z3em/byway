@@ -95,6 +95,39 @@ func TestELF(t *testing.T) {
 	}
 }
 
+func TestGuestV3Authority(t *testing.T) {
+	p := DirectPolicy{Mark: 101, Table: 101, Priorities: [3]uint32{100, 101, 102},
+		AcceptScope: 2, Accept: map[string]string{"fixture": strings.Repeat("a", 64)}}
+	q := p
+	q.Mark, q.Table, q.Priorities = 202, 202, [3]uint32{200, 201, 202}
+	load := func() (map[string]DirectPolicy, error) { return map[string]DirectPolicy{"a": p, "b": q}, nil }
+	base := "version=3\nreserved=true\nuid=1234\ngid=1235\ninitial='a'\nselections=['a','b']\n"
+	for _, flags := range []string{"", "supplementary_groups='preserve'\n", "environment='desktop'\n",
+		"supplementary_groups='preserve'\nenvironment='desktop'\n"} {
+		g, err := parseGuestWithPolicies(base+flags, load)
+		if err != nil || !g.V3 || g.UID != 1234 || g.GID != 1235 || g.Policy.Mark != 101 ||
+			g.PreserveGroups != strings.Contains(flags, "preserve") || g.Desktop != strings.Contains(flags, "desktop") {
+			t.Fatalf("parse v3: %+v, %v", g, err)
+		}
+	}
+	v2 := strings.NewReplacer("version=3", "version=2", "1234", "65534", "1235", "65534").Replace(base)
+	if g, err := parseGuestWithPolicies(v2, load); err != nil || g.V3 || g.Desktop || g.PreserveGroups {
+		t.Fatalf("legacy v2: %+v, %v", g, err)
+	}
+	for _, bad := range []string{
+		v2 + "environment='desktop'\n", v2 + "supplementary_groups='preserve'\n",
+		strings.Replace(base, "version=3", "version=2", 1),
+		strings.Replace(base, "uid=1234", "uid=0", 1),
+		strings.Replace(base, "gid=1235", "gid=4294967295", 1),
+		base + "supplementary_groups=[1234]\n", base + "environment=true\n", base + "Environment='desktop'\n",
+		base + "environment='inherit'\n", base + "supplementary_groups='strict'\n", base + "extra=true\n",
+	} {
+		if _, err := parseGuestWithPolicies(bad, load); err == nil {
+			t.Fatal("accepted invalid authority")
+		}
+	}
+}
+
 func TestPolicyFile(t *testing.T) {
 	b, err := os.ReadFile("../../example-policies.toml")
 	if err != nil {

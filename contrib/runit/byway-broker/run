@@ -1,0 +1,3 @@
+#!/bin/sh
+exec /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C \
+    /usr/local/bin/byway --broker

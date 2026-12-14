@@ -382,12 +382,38 @@ func TestGuestFixedForeignWireGuardShape(t *testing.T) {
 	tunnel := row{"priority": "32765", "src": "all", "table": "51820", "not": true, "fwmark": "0xca6c"}
 	def := row{"dst": "default", "dev": "wg0", "table": "51820", "flags": []any{}}
 	e := Inventory{
-		Links: []row{{"ifname": "wg0", "linkinfo": map[string]any{"info_kind": "wireguard"}}},
+		Links: []row{{"ifname": "wg0", "ifindex": "42", "linkinfo": map[string]any{"info_kind": "wireguard"}}},
 		Families: [2]familyEvidence{{Rules: []row{local, suppress, tunnel, main}, Routes: []row{def}},
 			{Rules: []row{local, main}, Routes: []row{}}},
 	}
 	if err := CheckForeign(p, e); err != nil {
 		t.Fatal(err)
+	}
+	info := e.Links[0]["linkinfo"].(map[string]any)
+	info["info_kind"] = "amneziawg"
+	if err := CheckForeign(p, e); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"", "tun", "awg", "amneziawg-go", "AmneziaWG"} {
+		info["info_kind"] = kind
+		if err := CheckForeign(p, e); err == nil {
+			t.Fatalf("same-name link with kind %q admitted", kind)
+		}
+	}
+	info["info_kind"] = "amneziawg"
+	for _, invalid := range []any{nil, "0", "bogus", "2147483648"} {
+		e.Links[0]["ifindex"] = invalid
+		if err := CheckForeign(p, e); err == nil {
+			t.Fatalf("invalid interface index %v admitted", invalid)
+		}
+	}
+	e.Links[0]["ifindex"] = "42"
+	for _, duplicate := range []row{{"ifname": "other", "ifindex": "42"}, {"ifname": "wg0", "ifindex": "43"}} {
+		e.Links = append(e.Links, duplicate)
+		if err := CheckForeign(p, e); err == nil {
+			t.Fatal("duplicate interface identity admitted")
+		}
+		e.Links = e.Links[:1]
 	}
 	e.Families[0].Routes = append(e.Families[0].Routes, row{"dst": "192.0.2.0/24", "dev": "wg0", "table": "51820"})
 	if err := CheckForeign(p, e); err == nil {
@@ -402,5 +428,38 @@ func TestGuestFixedForeignWireGuardShape(t *testing.T) {
 	tunnel["fwmask"] = "0xff00"
 	if err := CheckForeign(p, e); err == nil {
 		t.Fatal("unreviewed masked rule admitted")
+	}
+}
+
+func TestQuickTunnelShapeDoesNotExemptNFT(t *testing.T) {
+	for _, kind := range []string{"wireguard", "amneziawg"} {
+		t.Run(kind, func(t *testing.T) {
+			p, e := specimen()
+			p.AcceptScope = 2
+			e.Links = append(e.Links, row{"ifname": "wg0", "ifindex": "42", "linkinfo": map[string]any{"info_kind": kind}})
+			e.Families[0].Rules = append(e.Families[0].Rules, testRows(`[
+				{"priority":32764,"src":"all","table":"main","suppress_prefixlength":0},
+				{"priority":32765,"src":"all","table":51820,"not":true,"fwmark":"0xca6c"}]`)...)
+			e.Families[0].Routes = append(e.Families[0].Routes, row{"dst": "default", "dev": "wg0", "table": "51820"})
+			e.NFT = testRows(`[
+				{"chain":{"family":"ip","table":"wg-quick-wg0","name":"premangle","type":"filter","hook":"prerouting","prio":-150,"policy":"accept"}},
+				{"rule":{"family":"ip","table":"wg-quick-wg0","chain":"premangle","expr":[
+					{"match":{"op":"==","left":{"meta":{"key":"l4proto"}},"right":"udp"}},
+					{"mangle":{"key":{"meta":{"key":"mark"}},"value":{"ct":{"key":"mark"}}}}]}}
+			]`)
+			if err := CheckForeign(p, e); err != nil {
+				t.Fatal(err)
+			}
+			report := Plan("guest", p, e)
+			found := map[string]bool{}
+			for _, i := range report.Issues {
+				if i.Kind == "unknown" && len(i.Fingerprint) == 64 && i.Accepted != nil && !*i.Accepted {
+					found[i.ID] = true
+				}
+			}
+			if report.Decision != "refuse" || !found["packet-writer"] || !found["nft-unsupported"] {
+				t.Fatalf("quick-chain evidence was not retained: %+v", report.Issues)
+			}
+		})
 	}
 }

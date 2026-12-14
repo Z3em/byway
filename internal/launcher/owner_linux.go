@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -345,9 +346,9 @@ func (o *owner) cleanup() error {
 	return o.record("retired", "cleanup verified; reservation remains issued")
 }
 
-func (o *owner) exactChild(broker, pid, pidfd int) bool {
+func (o *owner) exactChild(broker, pid, pidfd int, groups []uint32) bool {
 	if !pidfdMatches(pidfd, pid) || !sameNamespaces(pid) ||
-		!sameObject("/proc/self/exe", procID(pid, "exe")) || !procCredentials(pid, o.g.UID, o.g.GID, true) {
+		!sameObject("/proc/self/exe", procID(pid, "exe")) || !procCredentials(pid, o.g.UID, o.g.GID, true, groups) {
 		return false
 	}
 	s, e := os.ReadFile(procID(pid, "status"))
@@ -388,7 +389,14 @@ func (o *owner) admit(ctx context.Context, conn int) error {
 	default:
 		return fmt.Errorf("unexpected owner request")
 	}
-	if err = sendPacket(conn, packet{Kind: "cgroup"}, o.cgroup); err != nil {
+	authority := launchAuthority(o.g)
+	if req.Snapshot != authority {
+		return fmt.Errorf("broker and owner guest profiles differ")
+	}
+	if err = checkLaunchAuthority(authority); err != nil {
+		return err
+	}
+	if err = sendPacket(conn, packet{Kind: "cgroup", Snapshot: authority}, o.cgroup); err != nil {
 		return err
 	}
 	child, fds, err := expectPacket(conn, "child", 3, admitTimeout)
@@ -396,7 +404,8 @@ func (o *owner) admit(ctx context.Context, conn int) error {
 		return err
 	}
 	defer closeFDs(fds)
-	if !o.exactChild(broker, child.PID, fds[0]) {
+	_, groups, err := verifyPeerGroups(fds[2], o.g.UID, o.g.GID, false, o.g.PreserveGroups)
+	if err != nil || !o.exactChild(broker, child.PID, fds[0], groups) {
 		return fmt.Errorf("exact child placement or credentials not verified")
 	}
 	o.mu.Lock()
@@ -434,12 +443,16 @@ func (o *owner) admit(ctx context.Context, conn int) error {
 	if err = config.ValidateTarget(a.Path()); err != nil {
 		return err
 	}
-	if !pendingConnection(conn) || !pendingConnection(fds[2]) || ctx.Err() != nil ||
-		!o.exactChild(broker, child.PID, fds[0]) {
-		return fmt.Errorf("child or launch channels lost before release")
-	}
 	if _, now, err := o.admission(); err != nil || now != revision {
 		return fmt.Errorf("verified policy changed or expired before release: %v", err)
+	}
+	if err = checkLaunchAuthority(authority); err != nil {
+		return err
+	}
+	_, liveGroups, err := verifyPeerGroups(fds[2], o.g.UID, o.g.GID, false, o.g.PreserveGroups)
+	if !pendingConnection(conn) || !pendingConnection(fds[2]) || ctx.Err() != nil ||
+		err != nil || !slices.Equal(groups, liveGroups) || !o.exactChild(broker, child.PID, fds[0], liveGroups) {
+		return fmt.Errorf("child or launch channels lost before release")
 	}
 	if ctx.Err() != nil || !pidfdMatches(fds[0], child.PID) || !pendingConnection(conn) || !pendingConnection(fds[2]) ||
 		!validDeadline(o.until) {
@@ -447,7 +460,7 @@ func (o *owner) admit(ctx context.Context, conn int) error {
 	}
 	// The owner, not the broker or CLI, performs the one-shot release
 	// while this synchronous admission still owns the policy transaction.
-	if err = sendPacket(fds[1], packet{Kind: "go"}); err != nil {
+	if err = sendPacket(fds[1], packet{Kind: "go", Groups: liveGroups}); err != nil {
 		return err
 	}
 	return sendPacket(conn, packet{Kind: "released"})

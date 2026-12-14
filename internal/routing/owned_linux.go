@@ -360,8 +360,16 @@ func CheckForeign(p config.DirectPolicy, e Inventory) error {
 				return fmt.Errorf("unsupported foreign forwarding table")
 			}
 			link, _ := findUplink(e.Links, text(r, "dev"))
-			if text(object(link["linkinfo"]), "info_kind") != "wireguard" {
-				return fmt.Errorf("foreign default is not WireGuard")
+			index, ok := number(link["ifindex"])
+			kind := text(object(link["linkinfo"]), "info_kind")
+			if text(r, "dev") == "" || !ok || index == 0 || index > 1<<31-1 || (kind != "wireguard" && kind != "amneziawg") {
+				return fmt.Errorf("foreign default lacks a verified WireGuard or AmneziaWG identity")
+			}
+			for _, candidate := range e.Links {
+				if other, ok := number(candidate["ifindex"]); ok && other == index &&
+					text(candidate, "ifname") != text(r, "dev") {
+					return fmt.Errorf("ambiguous foreign tunnel index")
+				}
 			}
 			count++
 		}

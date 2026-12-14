@@ -1,0 +1,4 @@
+#!/bin/sh
+# Use `sv once`, not `sv up`: only this supervisor may restart its worker.
+exec /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C \
+    /usr/local/bin/byway --owner guest

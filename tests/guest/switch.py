@@ -22,11 +22,11 @@ A = ("pa", "pa")
 B = ("pb", "pb")
 
 
-def configure(base, single):
+def configure(base, single, *, version=2, uid=65534, options=""):
     if single:
         wire.ip("-6", "route", "del", "default", "dev", "b")
     wire.CONFIG.parent.mkdir()
-    direct.configure_apps()
+    direct.configure_apps(uid)
     marks = {"a1": base, "b1": base + 1, "a2": base + 2}
     text = "version = 1\n"
     for name, mark in marks.items():
@@ -41,12 +41,13 @@ accept_scope = 2
 """
         inventory.accept_unknowns(text, policy=name)
         text = inventory.CONFIG.read_text()
-    wire.CONFIG.with_name("guest.toml").write_text(f"""version = 2
+    wire.CONFIG.with_name("guest.toml").write_text(f"""version = {version}
 reserved = true
-uid = 65534
-gid = 65534
+uid = {uid}
+gid = {uid}
 initial = "a1"
 selections = {json.dumps(list(marks))}
+{options}
 """)
     return marks
 

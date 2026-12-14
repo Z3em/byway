@@ -32,7 +32,7 @@ def plan(index, missing):
     return expected
 
 
-def request(code, *args, user=USER, broken_status=False, detach=False):
+def request(code, *args, user=USER, broken_status=False, detach=False, env=None):
     with tempfile.TemporaryFile() as output:
         fd = os.open("/dev/full", os.O_WRONLY) if broken_status else output.fileno()
         try:
@@ -41,7 +41,7 @@ def request(code, *args, user=USER, broken_status=False, detach=False):
                 argv.append("--detach")
             result = subprocess.run([*argv, "direct", "-IB", "-c", code, *args],
                                     input=b"foreground input", capture_output=True,
-                                    pass_fds=(fd,), timeout=10, **user)
+                                    pass_fds=(fd,), timeout=10, env=env, **user)
             return result, os.pread(output.fileno(), 8192, 0)
         finally:
             if broken_status:
@@ -195,17 +195,17 @@ def write_profile():
     return profile
 
 
-def configure_apps():
+def configure_apps(uid=65534):
     wire.CONFIG.write_text(f"""version = 1
 [apps.direct]
 path = "{wire.PYTHON}"
 policy = "direct"
 profile = "guest"
-uids = [65534]
+uids = [{uid}]
 [apps.host]
 path = "{wire.PYTHON}"
 policy = "host"
-uids = [65534]
+uids = [{uid}]
 """)
 
 

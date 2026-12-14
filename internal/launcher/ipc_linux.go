@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -37,6 +39,8 @@ type packet struct {
 	Error     string
 	Selection string
 	Control   *controlResult
+	Snapshot  string   `json:",omitempty"`
+	Groups    []uint32 `json:",omitempty"`
 }
 
 func closeFDs(fds []int) {
@@ -207,9 +211,15 @@ func pidfdMatches(pidfd, pid int) bool {
 	return err == nil && strings.Join(procField(string(b), "Pid"), " ") == strconv.Itoa(pid)
 }
 
-func procCredentials(pid int, uid, gid uint32, child bool) bool {
-	b, err := os.ReadFile(procID(pid, "status"))
+func procCredentials(pid int, uid, gid uint32, child bool, want []uint32) bool {
+	const limit = 64 << 10
+	f, err := os.Open(procID(pid, "status"))
 	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(b) == 0 || len(b) > limit || b[len(b)-1] != '\n' {
 		return false
 	}
 	data := string(b)
@@ -227,7 +237,7 @@ func procCredentials(pid int, uid, gid uint32, child bool) bool {
 			}
 		}
 	}
-	if groups := procField(data, "Groups"); groups == nil || len(groups) != 0 {
+	if groups, ok := statusGroups(data); !ok || !slices.Equal(groups, want) {
 		return false
 	}
 	for _, c := range []string{"CapInh", "CapPrm", "CapEff", "CapAmb"} {
@@ -238,31 +248,101 @@ func procCredentials(pid int, uid, gid uint32, child bool) bool {
 	return !child || strings.Join(procField(data, "NoNewPrivs"), " ") == "1"
 }
 
+const maxGroups = 256
+
+// Kernel group vectors are sorted, not deduplicated. In particular setgroups
+// may include the primary GID multiple times; preserve the exact vector.
+func validGroups(groups []uint32) bool {
+	return len(groups) <= maxGroups && slices.IsSorted(groups) &&
+		!slices.Contains(groups, 0) && !slices.Contains(groups, ^uint32(0))
+}
+
+func statusGroups(data string) ([]uint32, bool) {
+	var out []uint32
+	found := false
+	for _, line := range strings.Split(data, "\n") {
+		value, ok := strings.CutPrefix(line, "Groups:")
+		if !ok {
+			continue
+		}
+		if found {
+			return nil, false
+		}
+		found = true
+		value, ok = strings.CutPrefix(value, "\t")
+		if !ok {
+			return nil, false
+		}
+		// Linux 7.0 emits a trailing space even for an empty vector.
+		if value == "" || value == " " {
+			continue
+		}
+		value, ok = strings.CutSuffix(value, " ")
+		if !ok {
+			return nil, false
+		}
+		for _, x := range strings.Split(value, " ") {
+			n, err := strconv.ParseUint(x, 10, 32)
+			if err != nil || strconv.FormatUint(n, 10) != x || len(out) == maxGroups {
+				return nil, false
+			}
+			out = append(out, uint32(n))
+		}
+	}
+	return out, found && validGroups(out)
+}
+
+func socketGroups(fd int) ([]uint32, error) {
+	const soPeerGroups = 59       // Linux amd64
+	var buf [maxGroups + 1]uint32 // detect even a single excess group
+	size := uint32(4 * len(buf))
+	_, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, uintptr(fd), unix.SOL_SOCKET, soPeerGroups,
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)), 0)
+	if errno != 0 || size%4 != 0 || size > maxGroups*4 || !validGroups(buf[:size/4]) {
+		return nil, fmt.Errorf("unavailable or invalid socket peer groups")
+	}
+	return buf[:size/4], nil
+}
+
 // SO_PEERPIDFD binds verification to the original socket peer, not a
 // subsequently reused numerical PID (Linux >= 6.5).
 func verifyPeer(fd int, uid, gid uint32, trusted bool) (int, error) {
+	pid, _, err := verifyPeerGroups(fd, uid, gid, trusted, false)
+	return pid, err
+}
+
+func verifyPeerGroups(fd int, uid, gid uint32, trusted, preserve bool) (int, []uint32, error) {
 	const soPeerPIDFD = 77 // asm-generic Linux ABI; guest daemons are amd64 only
 	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if cred.Uid != uid || cred.Gid != gid {
-		return 0, fmt.Errorf("unauthorized peer credentials")
+		return 0, nil, fmt.Errorf("unauthorized peer credentials")
 	}
 	pidfd, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, soPeerPIDFD)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer unix.Close(pidfd)
 	unix.CloseOnExec(pidfd)
 	pid := int(cred.Pid)
-	if !pidfdMatches(pidfd, pid) || !sameNamespaces(pid) ||
-		trusted && !sameObject("/proc/self/exe", procID(pid, "exe")) ||
-		!trusted && !procCredentials(pid, uid, gid, false) ||
-		!pidfdMatches(pidfd, pid) {
-		return 0, fmt.Errorf("unverified peer identity or namespace")
+	if !pidfdMatches(pidfd, pid) || !sameNamespaces(pid) {
+		return 0, nil, fmt.Errorf("unverified peer identity or namespace")
 	}
-	return pid, nil
+	var groups []uint32
+	if preserve {
+		groups, err = socketGroups(fd)
+		if err != nil {
+			return 0, nil, err
+		}
+	}
+	if trusted && !sameObject("/proc/self/exe", procID(pid, "exe")) ||
+		!trusted && !procCredentials(pid, uid, gid, false, groups) ||
+		!pidfdMatches(pidfd, pid) {
+		return 0, nil, fmt.Errorf("unverified peer identity or namespace")
+	}
+	return pid, groups, nil
 }
 
 func dialDaemon(path string) (int, error) {
