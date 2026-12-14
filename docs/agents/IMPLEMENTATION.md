@@ -140,6 +140,12 @@ and after restart. Inject partial setup failures and compare inventories.
 
 ## M4 — Live routes and supervised recovery
 
+**Investigation only, decision pending:** [Owner outage trials](OUTAGE.md)
+reproduced stale next-hop use with the normal M3 binary and tested
+alternative lookups. No tested option met both arbitrary uplink selection
+and continuous freshness without another source of authoritative routes.
+No stale interval or new configuration prerequisite has been approved.
+
 Reconcile on startup, kernel notifications and periodic rescans. Follow
 gateway and source changes without pinning addresses. Handle device
 replacement, route loss, RA extension, shortening, expiry and restoration.
