@@ -1,6 +1,8 @@
 # M4 investigation — forwarding while the policy owner is absent
 
-**Decision pending.** Restarting the owner cannot prevent stale forwarding
+**Option B approved for M4, not implemented.** See the
+[lease contract](ARCHITECTURE.md#policy-manager-failure).
+Restarting the owner cannot prevent stale forwarding
 between a network change and successful reconciliation. A live `main`
 lookup tracks changes but does not generally select the requested uplink.
 An independent per-uplink table worked **when maintained**; the experiments
@@ -83,7 +85,7 @@ Do not treat a missing lifetime as proof of a permanent RA route. The
 M3 fixed-policy check tests field presence; M4 needs to handle ambiguous
 RA evidence explicitly. See also the [copied-deadline trial](POLICY-ROUTING.md#what-survives-a-route-watcher-outage).
 
-## Decision needed before implementing recovery
+## Alternatives considered before approval
 
 1. Keep strict freshness. Investigate support limited to independently
    maintained, verified per-interface routing (or another authoritative
@@ -165,15 +167,16 @@ Two quiet-guest runs of 30 normal `--plan guest` invocations had median
 wall times of 11.4 and 11.7 ms (overall range 10.4–14.4 ms). This measures
 neither a complete ownership/renewal cycle nor desktop load or CPU usage.
 
-### What would need approval
+### Approved interpretation and remaining work
 
-One possible contract is a maximum **age of supporting evidence at the
+The approved M4 contract sets a one-second maximum **age of supporting evidence at the
 route check**, with delivery failure after expiry and an exception for
 packets already past the check. It is not a bound on physical transmission
 or on how long a stale installed route can affect source selection.
-The original continuous-freshness requirement has not been relaxed.
+Use route-local `LWT_OUT` with a 250 ms renewal target. Expiry drops
+traffic on the expired route, not an automatic switch to ambient routing.
 
-If pursuing this, anchor each deadline to the earliest supporting sample,
+Anchor each deadline to the earliest supporting sample,
 not completion of a slow scan. Cap it at known upstream validity. Do not
 renew ambiguous, conflicting, partially verified or superseded state.
 Keep deadlines isolated across replacements. Stop admissions on uncertainty,
@@ -184,4 +187,3 @@ Still unverified: reliable renewal under load, actual suspend/resume,
 RA changes during renewal, offloads and rerouting, complete hook coverage,
 interaction with foreign verdicts, trusted route-to-program readback,
 owner failure/restart in an integrated binary and hardware behavior.
-No particular duration, drop behavior or enforcement point is approved.

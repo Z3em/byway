@@ -1,7 +1,8 @@
-# Byway implementation plan — v1
+# Byway implementation plan — v2
 
-**M1–M3 implemented and guest-tested; M4–M6 remain planned.** [Architecture v3](ARCHITECTURE.md)
-defines behavior. The [handoff](HANDOFF.md)
+**M1–M3 implemented and guest-tested; M4–M6 remain planned.** [Architecture v4](ARCHITECTURE.md)
+defines behavior. This updates [plan v1](archive/IMPLEMENTATION-v1.md)
+with M4's approved outage limits. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
 not tests of the successor.
 
@@ -140,14 +141,14 @@ and after restart. Inject partial setup failures and compare inventories.
 
 ## M4 — Live routes and supervised recovery
 
-**Investigation only, decision pending:** [Owner outage trials](OUTAGE.md)
+**Option B approved, implementation pending.** [Owner outage trials](OUTAGE.md)
 reproduced stale next-hop use with the normal M3 binary and tested
 alternative lookups. No tested option met both arbitrary uplink selection
 and continuous freshness without another source of authoritative routes.
 The [lease trials](OUTAGE.md#option-b--route-local-deadlines) bounded
 authorization at a kernel hook, not delivery of already queued packets.
-No stale interval, expiry-time drop or new configuration prerequisite has
-been approved.
+Follow the [lease contract](ARCHITECTURE.md#policy-manager-failure)
+without requiring new network-manager configuration.
 
 Reconcile on startup, kernel notifications and periodic rescans. Follow
 gateway and source changes without pinning addresses. Handle device
@@ -156,17 +157,22 @@ Supervise the owner independently of the broker. After restart verify the
 boot-scoped record, kernel identities and inventory before reopening
 admissions; the test harness must not supply missing authority.
 
-**Blocking question:** how is a stale gateway prevented while the owner
-is absent? A supervisor shortens downtime; neither static copies nor copied
-deadlines solved this in the guest. Investigate before committing to a
-route lifetime mechanism. If the requirement cannot be met, return for a
-decision rather than declaring restart sufficient.
+Attach `LWT_OUT` only to owned direct defaults. Target 250 ms renewal.
+Prove no authorization at or after the earliest supporting observation
+plus one second, or an earlier upstream deadline. Test delayed validation,
+missing lease state, owner suspension, suspend/resume and generation
+isolation. If enforcement cannot be verified, refuse rather than silently
+stretching the deadline. Keep the [user-facing limits](../../README.md#what-happens-if-the-network-changes-or-the-policy-owner-stops)
+current when shipping the feature.
 
 **Exit:** change networks on the same interface while the broker is down;
 separately kill the owner and change the network during the outage. Test
 fresh and retained sockets, including the interval before recovery. Verify
-stale routes are not used, correct service resumes, and lost or corrupted
-records do not trigger adoption.
+expiry drops traffic through the expired path without implicit retry,
+distinguishing packets already past the check from new authorizations.
+Verify selectors are reconciled, correct service resumes after verification,
+and lost or corrupted records do not trigger adoption. No one-second
+recovery guarantee is implied.
 
 ## M5 — Live switches and interrupted operations
 

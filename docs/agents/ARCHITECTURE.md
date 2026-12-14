@@ -1,12 +1,12 @@
-# Byway architecture — v3
+# Byway architecture — v4
 
 **Implemented on `dev`: M1 `host`, M2 planning and M3 fixed `direct` in a disposable guest.**
 The unprivileged CLI handles `host` directly. M3 separates the broker
 and owner but does not yet reconcile live routes, recover the owner or
 switch uplinks. See the [milestone results](IMPLEMENTATION.md).
-This revision resolves three product questions from [v2](archive/ARCHITECTURE-v2.md):
-administrator acceptance of compatibility uncertainty, destination overrides
-and supervised recovery. Where these decisions differ from the
+This revision updates [v3](archive/ARCHITECTURE-v3.md) with the approved
+[direct-route lease](#policy-manager-failure). It retains v3's administrator
+opt-in, destination rules and supervised recovery. Where these differ from the
 [original handoff](HANDOFF.md#accepted-product-contract), this revision
 takes precedence. No implementation or desktop activation is implied.
 See the [implementation plan](IMPLEMENTATION.md) for milestones and checks.
@@ -113,10 +113,28 @@ Before resuming direct admissions or changes, verify ownership, reconcile
 against live network state and verify the resulting policy. Report
 unresolved state rather than treating a restarted process as recovery.
 
-Supervision reduces downtime but cannot keep copied routes current while
-the owner is absent. Preventing stale routing during that gap remains an
-implementation requirement to resolve. No expiry timer, automatic policy
-withdrawal or maximum outage duration has been selected.
+**Approved M4 contract, not implemented in M3.** A network change just
+after validation may leave the old gateway authorized for up to **one
+second**. Enforce this independently of userspace at `LWT_OUT` on Byway's
+own direct defaults for both families, including packets from retained
+sockets. Do not rely on supervisor timing or a socket-creation check.
+
+- Target revalidation every 250 ms in addition to kernel notifications.
+  Use suspend-inclusive boot time. The deadline is the earlier of the
+  earliest supporting observation plus one second and any known upstream
+  expiry. Scan or publication delays consume that budget; they never extend
+  it. Refuse unverifiable enforcement. Do not renew stale or uncertain
+  evidence, or let a replacement renew an older generation.
+- At or after the deadline, or without a valid lease, drop packets at
+  the route check. Do not retry via `host` or force VPN fallback. This
+  temporary interruption can cause errors, timeouts and connection loss.
+  It is not a new firewall rule or a substitute for withdrawing invalid
+  selectors. Once withdrawn, ordinary ambient routing may apply.
+- Packets already past the check may be queued, transmitted or delivered
+  later. The bound is on authorization, **not wire time or recovery time**.
+  An outage can persist until ownership and live policy are verified.
+  An expired route can still be selected; expiry proves neither withdrawal
+  nor cleanup. See the [lease evidence](OUTAGE.md#option-b--route-local-deadlines).
 
 ## Publication, retirement and recovery
 
@@ -188,8 +206,8 @@ wire test of the **normal binary** before desktop trials:
 - Exercise same-interface network change, recreated devices, route and
   address changes, RA refresh/expiry and supervised restart after owner
   failure, including a network change during the outage. Check stale or
-  changed state is not admitted as verified and that expired gateways
-  are not retained. Verify protected recovery rather than adoption.
+  changed state is not admitted as verified. Test the one-second deadline
+  separately from queued delivery, withdrawal and verified recovery.
 
 These are gates, not results. Implementation, migration and desktop
 activation require separate approval.

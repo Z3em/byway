@@ -217,3 +217,25 @@ does not touch networking. A non-quiescent or uncertain owner shutdown
 does not authorize cleanup or adoption; discard the guest overlay, not
 the ledger. No owner restart/recovery, live route reconciliation, desktop
 trial, or host fallback is supported.
+
+## What happens if the network changes or the policy owner stops?
+
+**Current M3 binary:** a running app can keep using an obsolete gateway
+indefinitely. The one-second limit below is the approved M4 design, not
+protection provided by this build.
+
+**Planned M4 behavior:** Byway will check each packet using a Byway direct
+default route against a kernel-enforced deadline. The owner will aim to
+revalidate the route every 250 ms. If the gateway changes just after a
+check, **the old gateway may still be authorized for up to one second**
+from the start of the last successful validation, even if the owner stops.
+
+- At expiry, the kernel will drop packets using that expired direct route.
+  It won't automatically retry them through the VPN or `host`. Applications
+  may see send errors or timeouts, and connections may break.
+- Packets already past the check can still leave the machine or arrive
+  later, for example after waiting for a neighbor's address.
+- One second limits **authorization**, not delivery or recovery time.
+  After a restart, the owner must verify ownership and current networking
+  before restoring direct forwarding. If verification fails, the
+  interruption can last longer than one second.
