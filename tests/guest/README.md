@@ -39,12 +39,15 @@ ingress from the tunnel's outer packets. Echo replies identify the source;
 separate drop counters distinguish a firewall verdict from a lost reply.
 
 `shared.py` joins both peer ports to a single bridge and counts ingress
-before the bridge combines those paths. The two IPv4 defaults share a
-gateway; both physical IPv6 defaults lack a global source. A separate
-veth and bridge exercise a connected container endpoint with synthetic
-legacy NAT and forwarding rules. The fixture checks masked denial on a
-tunnel miss, both slots, previously empty tables, bridge creation/removal
-and unchanged legacy rules. It does not run Docker or AmneziaWG.
+before the bridge combines those paths. It also mounts a legacy cgroup v1
+`devices` hierarchy alongside the unified hierarchy, verifying that a
+second `/proc/PID/cgroup` line does not break child placement. The two
+IPv4 defaults share a gateway; both physical IPv6 defaults lack a global
+source. A separate veth and bridge exercise a connected container endpoint
+with synthetic legacy NAT and forwarding rules. The fixture checks masked
+denial on a tunnel miss, both slots, previously empty tables, bridge
+creation/removal and unchanged legacy rules. It does not run Docker or
+AmneziaWG.
 
 `direct.py` runs the same matrix through the broker, with both families
 ready and then with each uplink default removed in turn. It tests a

@@ -61,6 +61,10 @@ cooperative same-UID launcher, not a sandbox or an account login service.
   or an empty table is not authorization. Do not waive extra unresolved
   forwarding rules or exempt a firewall table by name. Keep opaque nftables
   interactions bound to the full reviewed evidence.
+- Verify the child's unified placement from `/proc/PID/cgroup`: require
+  one well-formed `0::/byway-guest` entry and reject malformed or duplicate
+  unified entries, while permitting valid legacy cgroup v1 lines in a
+  hybrid setup. Do not use the legacy hierarchies for classifier ownership.
 - The administrator provisions bpffs. Runit services start disabled.
   Run the owner supervisor once, not in an external cold-restart loop.
   Only the surviving supervisor can restart its worker. Broker restart is

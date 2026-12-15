@@ -115,6 +115,78 @@ func (o *owner) checkVacancy(e routing.Inventory) error {
 	return nil
 }
 
+func parseUnifiedCgroup(data []byte) (string, error) {
+	if len(data) == 0 || data[len(data)-1] != '\n' {
+		return "", fmt.Errorf("cgroup file is not newline-terminated")
+	}
+	for _, b := range data {
+		if b >= 0x80 || (b < 0x20 && b != '\n') || b == 0x7f {
+			return "", fmt.Errorf("non-ASCII or control byte in cgroup file")
+		}
+	}
+	var unified string
+	var seen bool
+	for _, line := range strings.Split(string(data[:len(data)-1]), "\n") {
+		if line == "" {
+			return "", fmt.Errorf("empty cgroup line")
+		}
+		fields := strings.SplitN(line, ":", 3)
+		if len(fields) != 3 {
+			return "", fmt.Errorf("invalid cgroup line")
+		}
+		hierarchy, controllers, path := fields[0], fields[1], fields[2]
+		if !canonicalHierarchy(hierarchy) {
+			return "", fmt.Errorf("invalid cgroup hierarchy")
+		}
+		if path == "" || path[0] != '/' {
+			return "", fmt.Errorf("invalid cgroup path")
+		}
+		// Hybrid legacy v1 lines do not alter unified placement, but
+		// hierarchy 0 must be unique and its path must be exact.
+		if hierarchy == "0" {
+			if controllers != "" {
+				return "", fmt.Errorf("unified cgroup has controllers")
+			}
+			if seen {
+				return "", fmt.Errorf("duplicate unified cgroup entry")
+			}
+			unified, seen = path, true
+			continue
+		}
+		// Legacy entries still require a plausible nonempty controller list.
+		if controllers == "" {
+			return "", fmt.Errorf("legacy cgroup missing controllers")
+		}
+		for i := 0; i < len(controllers); i++ {
+			if controllers[i] <= ' ' {
+				return "", fmt.Errorf("invalid legacy cgroup controllers")
+			}
+		}
+	}
+	if !seen {
+		return "", fmt.Errorf("missing unified cgroup entry")
+	}
+	return unified, nil
+}
+
+func validChildCgroup(data []byte) bool {
+	path, err := parseUnifiedCgroup(data)
+	return err == nil && path == "/byway-guest"
+}
+
+func canonicalHierarchy(s string) bool {
+	if s == "" || (len(s) > 1 && s[0] == '0') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	_, err := strconv.ParseUint(s, 10, 64)
+	return err == nil
+}
+
 func (o *owner) checkCgroup() error {
 	var held, named unix.Stat_t
 	if unix.Fstat(o.cgroup, &held) != nil || unix.Lstat(guestCgroup, &named) != nil ||
@@ -363,7 +435,10 @@ func (o *owner) exactChild(broker, pid, pidfd int, groups []uint32) bool {
 		return false
 	}
 	c, e := os.ReadFile(procID(pid, "cgroup"))
-	if e != nil || string(c) != "0::/byway-guest\n" {
+	if e != nil {
+		return false
+	}
+	if !validChildCgroup(c) {
 		return false
 	}
 	p, e := os.ReadFile(guestCgroup + "/cgroup.procs")

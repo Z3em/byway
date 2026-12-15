@@ -195,3 +195,50 @@ func TestGuestExecHandshake(t *testing.T) {
 		}
 	}
 }
+
+func TestChildCgroupParsing(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		data string
+		ok   bool
+	}{
+		{"single unified", "0::/byway-guest\n", true},
+		{"hybrid legacy after unified", "0::/byway-guest\n1:name=systemd:/user.slice\n", true},
+		{"hybrid legacy before unified", "12:cpu,cpuacct:/guest:slot\n1:name=systemd:/user.slice\n0::/byway-guest\n", true},
+		{"named and controller hierarchies", "5:memory:/x\n4:name=systemd:/y\n0::/byway-guest\n", true},
+		{"wrong unified path", "0::/byway-other\n", false},
+		{"unified subpath", "0::/byway-guest/sub\n", false},
+		{"empty unified path", "0::\n", false},
+		{"duplicate unified", "0::/byway-guest\n0::/byway-guest\n", false},
+		{"missing unified", "1:name=systemd:/user.slice\n", false},
+		{"legacy only duplicate missing unified", "1:cpu:/\n2:memory:/\n", false},
+		{"too few fields", "0:/byway-guest\n", false},
+		{"too many field separators", "0:::/byway-guest\n", false},
+		{"empty line", "0::/byway-guest\n\n", false},
+		{"leading empty line", "\n0::/byway-guest\n", false},
+		{"missing final newline", "0::/byway-guest", false},
+		{"empty input", "", false},
+		{"carriage return", "0::/byway-guest\r\n", false},
+		{"leading zero hierarchy", "00::/byway-guest\n", false},
+		{"signed hierarchy", "+0::/byway-guest\n", false},
+		{"negative hierarchy", "-1:cpu:/x\n0::/byway-guest\n", false},
+		{"nondecimal hierarchy", "abc:cpu:/x\n0::/byway-guest\n", false},
+		{"space in hierarchy", " 1:cpu:/x\n0::/byway-guest\n", false},
+		{"overflow hierarchy", "18446744073709551616:cpu:/x\n0::/byway-guest\n", false},
+		{"relative unified path", "0::byway-guest\n", false},
+		{"relative legacy path", "1:cpu:relative\n0::/byway-guest\n", false},
+		{"empty legacy path", "1:cpu:\n0::/byway-guest\n", false},
+		{"nul in path", "0::/byway-guest\x00\n", false},
+		{"newline in legacy path", "1:cpu:/a\nb\n0::/byway-guest\n", false},
+		{"tab in controllers", "1:cpu\t:/\n0::/byway-guest\n", false},
+		{"space in controllers", "1:cpu, memory:/\n0::/byway-guest\n", false},
+		{"non-ASCII path", "0::/byway-guést\n", false},
+		{"delete byte", "0::/byway-guest\x7f\n", false},
+		{"controllers on unified", "0:memory:/byway-guest\n", false},
+		{"empty legacy controllers", "1::/\n0::/byway-guest\n", false},
+	} {
+		if got := validChildCgroup([]byte(tt.data)); got != tt.ok {
+			t.Errorf("%s: validChildCgroup(%q) = %v, want %v", tt.name, tt.data, got, tt.ok)
+		}
+	}
+}

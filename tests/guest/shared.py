@@ -2,6 +2,7 @@
 
 import errno
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -184,9 +185,22 @@ def exercise(peer):
 
 
 if __name__ == "__main__":
-    with wire.network(shared_setup=containers) as peer:
-        policies()
-        exercise(peer)
-        for name in ("config.toml", "policies.toml", "guest.toml"):
-            wire.CONFIG.with_name(name).unlink()
-        wire.CONFIG.parent.rmdir()
+    # A legacy hierarchy alongside the mounted unified root gives /proc/*/cgroup
+    # more than one entry while the selected unified path is still unambiguous.
+    v1 = Path("/run/byway-cgroup-v1")
+    v1.mkdir()
+    try:
+        wire.cmd("mount", "-t", "cgroup", "-o", "devices", "cgroup", str(v1))
+        lines = Path("/proc/self/cgroup").read_text().splitlines()
+        assert sum(line.startswith("0::") for line in lines) == 1 and len(lines) >= 2
+        with wire.network(shared_setup=containers) as peer:
+            policies()
+            exercise(peer)
+            for name in ("config.toml", "policies.toml", "guest.toml"):
+                wire.CONFIG.with_name(name).unlink()
+            wire.CONFIG.parent.rmdir()
+    finally:
+        subprocess.run(["/usr/bin/umount", str(v1)], check=False, timeout=5)
+        if os.path.ismount(v1):
+            raise RuntimeError("hybrid cgroup mount was not removed")
+        v1.rmdir()

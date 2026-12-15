@@ -297,6 +297,27 @@ across bridge creation, fresh, retained and delayed sends returned
 The guest preserved the foreign rules. This is not a test of the Docker
 daemon, AmneziaWG module, physical roaming or workstation activation.
 
+A subsequent temporary desktop trial exposed one hybrid-cgroup bug:
+`/proc/PID/cgroup` had both a unified entry and a legacy v1 entry, while
+the owner required a single line. The strict parser now requires one
+well-formed `0::/byway-guest` entry and tolerates valid legacy lines.
+Unit tests cover malformed, duplicate and path-mismatched inputs; the
+shared fixture mounts a legacy `devices` hierarchy during its normal-binary
+run. Both builds still passed 108 checks each, with unit, race, vet and
+build checks passing.
+
+On that workstation, temporary trials with fresh reserved marks completed
+verified A → B → A switches: IPv4 selected direct while native IPv6 stayed
+ambient; the broker verified admission and routes,
+and SafeDNS TXT identities were stable and distinct from ordinary VPN
+traffic, with A and B sharing one public identity. All retired marks
+remained ambient. Verified retirement restored routes and rules and
+removed Byway pins and the cgroup while retaining the protected issuance
+ledgers. No permanent service, configuration, firewall, Docker or
+AmneziaWG change was made; bpffs was mounted only inside the private
+trial namespace. Ledger cleanup remains deferred to reboot, and GUI
+applications and sustained load remain unverified.
+
 Exercise the [auxiliary proof](ARCHITECTURE.md#auxiliary-routing-proof)
 in the [shared gateway fixture](../../tests/guest/shared.py). Use two
 interfaces on one LAN, separate metrics, link-local-only physical IPv6,

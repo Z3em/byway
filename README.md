@@ -214,7 +214,9 @@ are not supported by the owner. Mount cgroup v2 at `/sys/fs/cgroup` and bpffs
 at `/sys/fs/bpf`. The owner requires an amd64 guest with `clone3` cgroup placement, pidfds,
 `SO_PEERPIDFD` (Linux 6.5+), and cgroup socket-create BPF links. Use the same
 user, mount, PID, cgroup and network namespaces for both services and the
-caller, with the initial cgroup namespace. The administrator commands
+caller, with the initial cgroup namespace. Additional legacy cgroup v1
+hierarchies are tolerated: the child's `/proc/PID/cgroup` must still contain
+exactly one well-formed unified `0::/byway-guest` entry. The administrator commands
 need root privileges in the guest, including for peer process inspection.
 Use trusted native `ip` and `nft` for M2 evidence. The owner accepts stock
 routing rules, a bounded WireGuard/AmneziaWG default pair and the
