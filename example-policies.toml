@@ -25,6 +25,10 @@ overrides = []
 # separate trial, with fresh marks. Run --plan a1, --plan b1 and --plan a2
 # independently and install each policy's own reviewed [policies.NAME.accept]
 # entries. These declarations alone are not authorization to switch.
+# Both slots must precede VPN suppression in both families. The shared
+# guest uses [80, 81, 82] and [90, 91, 92] instead of the ranges below.
+# Verify availability and reserve before use; changing priorities requires
+# fresh review for every selection.
 #
 # [policies.a1]
 # interface = "a"

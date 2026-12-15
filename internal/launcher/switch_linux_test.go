@@ -100,6 +100,40 @@ func TestSwitchCheckpointKeepsProvenance(t *testing.T) {
 	}
 }
 
+func TestForeignScopeIncludesSelectedStagedAndRetainedState(t *testing.T) {
+	g := switchProfile()
+	o := owner{g: g, history: map[uint32]bool{105: true}}
+	o.ledger.Policy = g.Selections[1].Policy
+	o.ledger.InitialMark = 101
+	o.ledger.Issued = []uint32{101, 102, 103}
+	o.ledger.Other = &routeGeneration{Policy: config.DirectPolicy{
+		Interface: "a", Mark: 104, Table: 709, Priorities: [3]uint32{120, 121, 122}}}
+	scope := o.foreignScope()
+	has := func(list []uint32, want uint32) bool {
+		for _, v := range list {
+			if v == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, mark := range []uint32{101, 102, 103, 104, 105} {
+		if !has(scope.Marks, mark) {
+			t.Errorf("missing issued mark %d in %v", mark, scope.Marks)
+		}
+	}
+	for _, priority := range []uint32{100, 101, 102, 110, 111, 112, 120, 121, 122} {
+		if !has(scope.Priorities, priority) {
+			t.Errorf("missing selected slot priority %d in %v", priority, scope.Priorities)
+		}
+	}
+	for _, table := range []uint32{707, 708, 709} {
+		if !has(scope.Tables, table) {
+			t.Errorf("missing selected table %d in %v", table, scope.Tables)
+		}
+	}
+}
+
 func TestSwitchWitnessSeparatesSlotsAndDeadlines(t *testing.T) {
 	g := switchProfile()
 	s := supervisorState{checkpoint: checkpoint{Phase: "switch-staging"}, epoch: 3,

@@ -217,8 +217,9 @@ user, mount, PID, cgroup and network namespaces for both services and the
 caller, with the initial cgroup namespace. The administrator commands
 need root privileges in the guest, including for peer process inspection.
 Use trusted native `ip` and `nft` for M2 evidence. The owner accepts stock
-routing rules and a bounded late WireGuard/AmneziaWG default pair, not general VPN
-routing, split defaults or arbitrary policy rules. The guest kernel must
+routing rules, a bounded WireGuard/AmneziaWG default pair and the
+[auxiliary arrangement](docs/agents/ARCHITECTURE.md#auxiliary-routing-proof)
+described below, not general VPN routing, split defaults or arbitrary policy rules. The guest kernel must
 support LWT output BPF and its boot-time clock helper. The owner stages marked
 `main`-without-default and direct selectors only for ready families and
 leaves the other family ambient.
@@ -367,6 +368,22 @@ still block startup. Firewall behavior outside the planner's model needs
 individual review; opaque interactions retain full-inventory fingerprints,
 so a network change may require renewed review. Never remove foreign rules
 to make a proposed selection pass.
+
+Both reserved priority ranges must come **before** the VPN's main-table
+suppression rule in both families. For example, the shared-LAN test uses
+80–82 and 90–92 before suppression at 108 and 218. These are examples,
+not automatic reservations. The owner can also accommodate a following
+IPv4 masked `iif lo` lookup/unreachable pair and a plain auxiliary lookup
+in each family. The extra tables must be empty and the masked rules must
+match neither zero nor any selection mark. The checks apply even when
+physical IPv6 is unavailable.
+
+Docker-style bridge traffic keeps its connected routes. Adding a bridge
+can invalidate a reviewed inventory even if nftables text is unchanged.
+Expect new direct launches to refuse and direct leases to expire. Restoring
+the reviewed state permits revalidation; a persistent change requires a
+new review. Legacy iptables behavior is an administrator assumption, not
+something `--plan` verifies. Do not copy approvals from the test fixture.
 
 ### Optional runit supervision
 

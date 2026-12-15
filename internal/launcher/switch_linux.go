@@ -148,16 +148,66 @@ func verifySwitchCheckpoint(previous, next issuanceRecord) error {
 	return nil
 }
 
-func planGeneration(g routeGeneration, e routing.Inventory) routing.Report {
+func (o *owner) planGeneration(g routeGeneration, e routing.Inventory) routing.Report {
+	scope := o.foreignScope()
 	name := g.Selection
 	if name == "" {
 		name = "guest"
 	}
-	p := routing.Plan(name, g.Policy, e)
-	if routing.CheckForeign(g.Policy, e) != nil {
+	p := routing.PlanScoped(name, g.Policy, e, scope)
+	if routing.CheckForeignScoped(g.Policy, e, scope) != nil {
 		p.Decision = "refuse"
 	}
 	return p
+}
+
+// foreignScope collects every selected slot's priorities/tables and every
+// selected, staged and retained issued mark before proving a foreign shape.
+func (o *owner) foreignScope() (scope routing.ForeignScope) {
+	seenMarks := make(map[uint32]bool)
+	seenPriorities := make(map[uint32]bool)
+	seenTables := make(map[uint32]bool)
+	addMark := func(mark uint32) {
+		if mark != 0 && !seenMarks[mark] {
+			seenMarks[mark] = true
+			scope.Marks = append(scope.Marks, mark)
+		}
+	}
+	addTable := func(table uint32) {
+		if table != 0 && !seenTables[table] {
+			seenTables[table] = true
+			scope.Tables = append(scope.Tables, table)
+		}
+	}
+	addPolicy := func(p config.DirectPolicy) {
+		addMark(p.Mark)
+		addTable(p.Table)
+		for _, pri := range p.Priorities {
+			if pri != 0 && !seenPriorities[pri] {
+				seenPriorities[pri] = true
+				scope.Priorities = append(scope.Priorities, pri)
+			}
+		}
+		for _, split := range p.Split {
+			addTable(split.Table)
+		}
+	}
+	addPolicy(o.g.Policy)
+	for _, sel := range o.g.Selections {
+		addPolicy(sel.Policy)
+	}
+	addPolicy(o.ledger.Policy)
+	addMark(o.ledger.InitialMark)
+	for _, mark := range o.ledger.Issued {
+		addMark(mark)
+	}
+	if o.ledger.Other != nil {
+		addPolicy(o.ledger.Other.Policy)
+	}
+	for mark := range o.history {
+		addMark(mark)
+	}
+	return scope
 }
 
 func generationObjects(g routeGeneration, seen []routing.RouteObject) []routing.RouteObject {

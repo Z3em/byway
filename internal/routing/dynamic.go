@@ -9,13 +9,13 @@ import (
 
 // Only the bounded owner interaction IDs get a dynamic domain. Other
 // unknowns, including opaque nft expressions, keep the full v1 evidence.
-func dynamicEvidence(p config.DirectPolicy, e Inventory, id string) (Inventory, bool) {
+func dynamicEvidence(p config.DirectPolicy, e Inventory, id string, compatible bool) (Inventory, bool) {
 	switch id {
 	case "socket-writers", "other-packet-hooks", "ipv4.foreign-routing", "ipv6.foreign-routing":
 	default:
 		return e, false
 	}
-	if CheckForeign(p, e) != nil {
+	if !compatible {
 		return e, false
 	}
 	l, reason := findUplink(e.Links, p.Interface)

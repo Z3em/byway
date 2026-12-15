@@ -1,7 +1,7 @@
-# Byway architecture — v5
+# Byway architecture — v6
 
-This revision extends [v4](archive/ARCHITECTURE-v4.md) with opt-in desktop
-credentials and session data. The [implementation plan](IMPLEMENTATION.md)
+This revision extends [v5](archive/ARCHITECTURE-v5.md) with a bounded
+auxiliary routing proof. The [implementation plan](IMPLEMENTATION.md)
 records tested scope. Desktop activation and migration are separate decisions.
 
 ## Contract and ownership
@@ -126,6 +126,31 @@ administrator-assumed compatibility from verified compatibility in status
 and diagnostics. An ordinary caller cannot opt in. Acceptance does not
 authorize a known conflict, override a destination route, excuse missing
 ownership evidence or turn unknown family readiness into availability.
+
+### Auxiliary routing proof
+
+Beyond stock and quick-style rules, support one complete arrangement:
+local → reserved slots → main suppressing defaults → inverted full-mark
+tunnel lookup → IPv4-only masked lookup and unreachable → unconditional
+auxiliary lookup → main → optional stock default. Check both families,
+including an ambient one. Require unique ordered priorities and empty,
+distinct auxiliary tables separate from tunnel and reserved tables.
+Check again before renewing authority; emptiness is an observation, not
+a promise. Unsupported rules remain grounds for refusal.
+
+The adjacent IPv4 rules must use the same positive, explicitly masked
+`iif lo` predicate with no additional selectors. Neither zero nor any
+relevant Byway mark may match. Include future selections and retained
+issued marks; do not rely on successful tunnel forwarding to hide a
+denial. Keep ordinary rule, mark, route and firewall conflict checks.
+This proof does not authorize arbitrary unused tables, identify the
+installer of a rule, or dispense with review of foreign interactions.
+
+Bridge runtime counters and countdowns are not forwarding configuration.
+Keep bridge identity, membership, port state, addresses, routes and
+firewall evidence in scope. A topology change can stop lease renewal and
+admission until reviewed evidence is restored or replaced. Never infer
+equivalence from a bridge name or unchanged firewall text alone.
 
 ### Policy-manager failure
 

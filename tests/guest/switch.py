@@ -22,7 +22,7 @@ A = ("pa", "pa")
 B = ("pb", "pb")
 
 
-def configure(base, single, *, version=2, uid=65534, options=""):
+def configure(base, single, *, version=2, uid=65534, options="", priority=17070):
     if single:
         wire.ip("-6", "route", "del", "default", "dev", "b")
     wire.CONFIG.parent.mkdir()
@@ -36,7 +36,7 @@ def configure(base, single, *, version=2, uid=65534, options=""):
 interface = "{name[0]}"
 mark = {mark}
 table = {707 + slot}
-priorities = {[17070 + 10 * slot + i for i in range(3)]}
+priorities = {[priority + 10 * slot + i for i in range(3)]}
 accept_scope = 2
 """
         inventory.accept_unknowns(text, policy=name)

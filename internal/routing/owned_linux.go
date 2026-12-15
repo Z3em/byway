@@ -299,50 +299,27 @@ func subtractLive(e Inventory, rs []RouteObject, deleted func(RouteObject) bool)
 }
 
 // The owner does not interpret general policy routing. Bound forwarding shapes
-// more narrowly than the read-only planner: stock and the late WireGuard
-// default-only rule pair. No other forwarding table may hide specifics.
+// more narrowly than the read-only planner: stock, the late WireGuard/AmneziaWG
+// default-only rule pair, and the exact desktop forwarding shape proven by the
+// shared strict proof. No other forwarding table may hide specifics.
 func CheckForeign(p config.DirectPolicy, e Inventory) error {
+	return CheckForeignScoped(p, e, ForeignScope{})
+}
+
+func CheckForeignScoped(p config.DirectPolicy, e Inventory, scope ForeignScope) error {
+	proof, err := proveForeignRules(p, e, scope)
+	if err != nil {
+		return err
+	}
+	return proof.checkTables(e)
+}
+
+func (proof foreignProof) checkTables(e Inventory) error {
 	for i, f := range e.Families {
-		var tunnel uint32
-		var suppressPriority, tunnelPriority uint32
-		var suppress, selectTunnel int
-		stockSeen := map[uint32]bool{}
-		for _, r := range f.Rules {
-			t, tok := tableID(r["table"])
-			pr, ok := number(r["priority"])
-			if !ok || !tok || text(r, "src") != "all" {
-				return fmt.Errorf("unsupported foreign rule")
-			}
-			if hasOnly(r, "priority src table protocol") &&
-				(pr == 0 && t == 255 || pr == 32766 && t == 254 || pr == 32767 && t == 253) {
-				if stockSeen[pr] {
-					return fmt.Errorf("duplicate stock lookup")
-				}
-				stockSeen[pr] = true
-				continue
-			}
-			if pr <= p.Priorities[2] || pr >= 32766 {
-				return fmt.Errorf("unsupported foreign priority")
-			}
-			if n, ok := number(r["suppress_prefixlength"]); ok && n == 0 && t == 254 &&
-				hasOnly(r, "priority src table protocol suppress_prefixlength") {
-				suppress++
-				suppressPriority = pr
-				continue
-			}
-			m, mask, mok := markMatch(r)
-			if m != 0 && m != p.Mark && mok && mask == ^uint32(0) && m == t && config.UsableTable(t) &&
-				truth(r["not"]) && hasOnly(r, "priority src table protocol fwmark fwmask not") {
-				selectTunnel++
-				tunnel = t
-				tunnelPriority = pr
-				continue
-			}
-			return fmt.Errorf("unsupported foreign forwarding rule")
-		}
-		if !stockSeen[0] || !stockSeen[32766] || suppress != selectTunnel || suppress > 1 ||
-			suppress == 1 && suppressPriority >= tunnelPriority {
-			return fmt.Errorf("unsupported foreign forwarding pair")
+		tunnel := proof.tunnelTable[i]
+		selectTunnel := 0
+		if tunnel != 0 {
+			selectTunnel = 1
 		}
 		count := 0
 		for _, r := range f.Routes {

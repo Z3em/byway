@@ -2,7 +2,9 @@
 
 Use a **fresh disposable offline Linux VM**. The guest runner requires
 root, `systemd-detect-virt`, Python 3, `ip`, `nft`, `unshare`, `nsenter`,
-`wg`, `/usr/bin/nslookup`, `mount`, veth, macvlan, WireGuard and LWT BPF kernel support, GNU coreutils and the
+`wg`, `/usr/bin/nslookup`, `mount`, `iptables-legacy`, `ip6tables-legacy`
+and their `-save` tools, bridge, veth, macvlan, nft netdev ingress,
+legacy xtables NAT/filter, WireGuard and LWT BPF kernel support, GNU coreutils and the
 [amd64 kernel features](../../README.md#direct-policy-disposable-linux-guest-only).
 Start with unused `/etc/byway` and `/run/byway`. It creates a temporary administrator configuration
 there. The test deliberately authorizes a Python interpreter for an isolated
@@ -35,6 +37,14 @@ link. An ordinary process and the normal `host` launcher must both use the
 tunnel for off-link traffic. Peer input counters distinguish plaintext
 ingress from the tunnel's outer packets. Echo replies identify the source;
 separate drop counters distinguish a firewall verdict from a lost reply.
+
+`shared.py` joins both peer ports to a single bridge and counts ingress
+before the bridge combines those paths. The two IPv4 defaults share a
+gateway; both physical IPv6 defaults lack a global source. A separate
+veth and bridge exercise a connected container endpoint with synthetic
+legacy NAT and forwarding rules. The fixture checks masked denial on a
+tunnel miss, both slots, previously empty tables, bridge creation/removal
+and unchanged legacy rules. It does not run Docker or AmneziaWG.
 
 `direct.py` runs the same matrix through the broker, with both families
 ready and then with each uplink default removed in turn. It tests a

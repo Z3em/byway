@@ -1,8 +1,8 @@
-# Byway implementation plan — v3
+# Byway implementation plan — v4
 
-**Desktop activation is separate.** [Architecture v5](ARCHITECTURE.md)
-defines behavior. This extends [plan v2](archive/IMPLEMENTATION-v2.md)
-with M7 desktop compatibility work. The [handoff](HANDOFF.md)
+**Desktop activation is separate.** [Architecture v6](ARCHITECTURE.md)
+defines behavior. This extends [plan v3](archive/IMPLEMENTATION-v3.md)
+with M7.1 routing compatibility work. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
 not tests of the successor.
 
@@ -276,6 +276,35 @@ WireGuard, and a guest-only DNS TXT echo across A → B → A. Run disabled
 runit templates against protected bpffs. No desktop mutation, external
 DNS, automatic approvals or import of historical configuration.
 Rollback baseline `71ece9c`; use a fresh overlay, not a live downgrade.
+
+## M7.1 — Shared gateway and auxiliary routing
+
+**Result:** On Ubuntu 26.04 amd64 (Linux 7.0.0-14-generic), both the
+standard and CGO-disabled builds passed 108 checks each and four separate
+destructive trials each. Unit, race, vet, build and module checks passed.
+M7 had rejected both the denial and the changing inventory. The bridge
+garbage-collection and port forward-delay countdowns changed even at idle.
+Normalizing volatile bridge telemetry allowed stable review without
+ignoring membership, port state or topology changes.
+
+Peer ingress counters and echoed addresses confirmed IPv4 and mapped
+IPv4 A → B → A, with native IPv6 still tunneled. A matching foreign
+socket received `ENETUNREACH` on tunnel miss. A conflicting future mark
+blocked startup. Populating either extra IPv4 table or adding a bridge
+stopped new admissions and direct forwarding. With the worker paused
+across bridge creation, fresh, retained and delayed sends returned
+`EPERM` after 1.1 seconds. Restoring reviewed evidence allowed revalidation.
+The guest preserved the foreign rules. This is not a test of the Docker
+daemon, AmneziaWG module, physical roaming or workstation activation.
+
+Exercise the [auxiliary proof](ARCHITECTURE.md#auxiliary-routing-proof)
+in the [shared gateway fixture](../../tests/guest/shared.py). Use two
+interfaces on one LAN, separate metrics, link-local-only physical IPv6,
+real WireGuard, synthetic quick hooks, a bridge and legacy xtables.
+Verify ingress and source independently, exercise conflicting and retired
+marks, populate empty tables, and change bridge topology during operation.
+Do not treat legacy firewall rules as automatically inventoried or accept
+changed opaque evidence. Rollback baseline `975c181` on a fresh overlay.
 
 ## Verification and rollback
 

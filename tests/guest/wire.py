@@ -17,6 +17,7 @@ LAN_B = ("198.51.100.1", "2001:db8:b::1")
 LOOP = ("127.0.0.1", "::1")
 CLIENT_A = ("192.0.2.2", "2001:db8:a::2")
 CLIENT_B = ("198.51.100.2", "2001:db8:b::2")
+SHARED_B = ("192.0.2.3", "")
 OPEN, DENIED, LISTEN_ANY = range(41000, 41003)
 FAMILIES = ("v4", "v6", "mapped")
 PROTOS = ("tcp", "udp")
@@ -89,7 +90,9 @@ def listener(host, port, scope=0):
 
 
 def server(kind):
-    if kind == "peer":
+    if kind in ("peer", "shared-peer"):
+        if kind == "shared-peer":
+            listener("172.30.0.2", OPEN)
         for pair in (PUBLIC, LAN_A, LAN_B):
             for host in pair:
                 listener(host, OPEN)
@@ -149,7 +152,7 @@ def uplinks(peer, pid, devices):
                "metric", "100" if dev == "a" else "200")
 
 
-def configure(peer, pid):
+def configure(peer, pid, shared=False):
     for ns in ((), peer):
         ip("link", "set", "lo", "up", ns=ns)
     uplinks(peer, pid, (("a", CLIENT_A, LAN_A), ("b", CLIENT_B, LAN_B)))
@@ -159,13 +162,42 @@ def configure(peer, pid):
     ip("-6", "addr", "add", "fe80::1/64", "dev", "pb", "nodad", ns=peer)
     ip("addr", "add", PUBLIC[0] + "/32", "dev", "lo", ns=peer)
     ip("-6", "addr", "add", PUBLIC[1] + "/128", "dev", "lo", "nodad", ns=peer)
+    if shared:
+        # Keep the existing listener addresses on the peer, but terminate
+        # both physical ports on one L2 segment. Count before bridge input.
+        ip("link", "add", "lan", "type", "bridge", ns=peer)
+        ip("link", "set", "lan", "up", ns=peer)
+        for dev, local, remote, metric in (("a", CLIENT_A, LAN_A, "100"),
+                                           ("b", CLIENT_B, LAN_B, "600")):
+            far = "p" + dev
+            ip("link", "set", far, "master", "lan", ns=peer)
+            ip("addr", "del", remote[0] + "/24", "dev", far, ns=peer)
+            ip("addr", "add", remote[0] + "/24", "dev", "lan", ns=peer)
+            ip("addr", "del", local[0] + "/24", "dev", dev)
+            ip("-6", "route", "del", "default", "dev", dev)
+            ip("-6", "addr", "del", local[1] + "/64", "dev", dev)
+            ip("-6", "route", "add", "default", "via", "fe80::1", "dev", dev,
+               "proto", "ra", "metric", metric, "pref", "low")
+            source = CLIENT_A[0] if dev == "a" else SHARED_B[0]
+            ip("addr", "add", source + "/24", "metric", metric, "dev", dev)
+            ip("route", "add", "default", "via", LAN_A[0], "dev", dev,
+               "metric", metric, "src", source, "proto", "dhcp")
+            cmd("nft", "-f", "-", ns=peer, data=f"""table netdev observe_{far} {{
+ counter {far} {{ }}
+ chain receive {{
+  type filter hook ingress device "{far}" priority -10; policy accept;
+  meta l4proto {{ tcp, udp }} th dport {OPEN}-{DENIED} counter name {far}
+ }}
+}}
+""")
     # Keep the client reverse-path setting consistent with the earlier lab.
     for link in ("all", "default", "a", "b"):
         with open(f"/proc/sys/net/ipv4/conf/{link}/rp_filter", "w") as f:
             f.write("0\n")
+    paths = ("wg0",) if shared else PATHS
     observe = "\n".join(f' iifname "{dev}" {proto} dport {OPEN}-{DENIED} counter name {dev}'
-                        for dev in PATHS for proto in PROTOS)
-    declared = "\n".join(f" counter {dev} {{ }}" for dev in PATHS)
+                        for dev in paths for proto in PROTOS)
+    declared = "\n".join(f" counter {dev} {{ }}" for dev in paths)
     cmd("nft", "-f", "-", ns=peer, data=f"""
 table inet observe {{
 {declared}
@@ -215,7 +247,7 @@ def start(children, *args):
 
 
 @contextmanager
-def network():
+def network(*, shared_setup=None):
     if (not __debug__ or os.getuid() or subprocess.call(["systemd-detect-virt", "--vm", "--quiet"])
             or os.stat("/proc/self/ns/net") == os.stat("/proc/1/ns/net")
             or [x["ifname"] for x in json.loads(ip("-j", "link"))] != ["lo"]):
@@ -225,8 +257,10 @@ def network():
         keeper = start(children, "unshare", "--net", "python3", "-IBu", SCRIPT, "keep")
         assert os.stat(f"/proc/{keeper.pid}/ns/net") != os.stat("/proc/self/ns/net")
         peer = ("nsenter", "-t", str(keeper.pid), "-n", "--")
-        configure(peer, keeper.pid)
-        start(children, *peer, "python3", "-IBu", SCRIPT, "peer")
+        configure(peer, keeper.pid, shared_setup is not None)
+        if shared_setup is not None:
+            shared_setup(peer)
+        start(children, *peer, "python3", "-IBu", SCRIPT, "shared-peer" if shared_setup else "peer")
         start(children, "python3", "-IBu", SCRIPT, "client")
         tunnel(peer)
         yield peer
@@ -309,7 +343,7 @@ def check(peer, app, family, mode, pair, expected, port=OPEN, scope=0, source=No
         assert after["blocked"] > before["blocked"] and result == "timeout", detail
     else:
         assert after["blocked"] == before["blocked"] and result.startswith("ok "), detail
-        if pair == PUBLIC:
+        if pair == PUBLIC or source:
             source = source or {"pa": CLIENT_A, "alt": CLIENT_A, "pb": CLIENT_B,
                                 "wg0": ("10.77.0.2", "fd77::2")}[expected]
             assert result.startswith(f"ok peer-saw=[{source[int(family == 'v6')]}]:"), detail
@@ -372,7 +406,7 @@ if __name__ == "__main__":
     if mode == ["keep"]:
         print("ready", flush=True)
         sys.stdin.read()
-    elif mode in (["peer"], ["client"]):
+    elif mode in (["peer"], ["shared-peer"], ["client"]):
         server(mode[0])
     elif mode in (["probe"], ["managed"]):
         probe(mode == ["managed"])

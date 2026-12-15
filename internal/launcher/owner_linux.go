@@ -204,16 +204,23 @@ func (o *owner) prepare(ctx context.Context) error {
 		return err
 	}
 	e := routing.ReadInventory()
+	if e.Boot != "" && e.Namespace != "" {
+		o.ledger.Boot, o.ledger.NetworkNamespace = e.Boot, e.Namespace
+		if err = o.readHistory(""); err != nil {
+			return err
+		}
+	}
 	if o.g.Initial != "" {
 		if err = o.checkVacancy(e); err != nil {
 			return err
 		}
 	}
-	if err = routing.CheckForeign(o.g.Policy, e); err != nil {
+	scope := o.foreignScope()
+	if err = routing.CheckForeignScoped(o.g.Policy, e, scope); err != nil {
 		return err
 	}
 	initial, _ := o.selection(o.g.Initial)
-	p := planGeneration(routeGeneration{Policy: o.g.Policy, Selection: initial.Name}, e)
+	p := o.planGeneration(routeGeneration{Policy: o.g.Policy, Selection: initial.Name}, e)
 	if p.Decision != "propose" && !p.CanWaitForUplink() {
 		return fmt.Errorf("guest planner refused; review `byway --plan %s`", p.Policy)
 	}

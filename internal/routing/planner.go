@@ -156,9 +156,21 @@ func (r *Report) issue(id, kind, family, reason string) {
 }
 
 func Plan(name string, p config.DirectPolicy, e Inventory) Report {
+	return PlanScoped(name, p, e, ForeignScope{})
+}
+
+func PlanScoped(name string, p config.DirectPolicy, e Inventory, scope ForeignScope) Report {
 	r := Report{Version: plannerVersion, Policy: name, Interface: p.Interface, Decision: "refuse", Authority: "planner-only",
 		Ownership: "unproven", Compatibility: "bounded", Resources: resourcePlan{p.Mark, p.Table, p.Priorities, "vacant"},
 		Issues: []planIssue{}}
+	var proof foreignProof
+	compatible := false
+	if e.Stable && e.Boot != "" && e.Namespace != "" {
+		if candidate, err := proveForeignRules(p, e, scope); err == nil && candidate.checkTables(e) == nil {
+			proof = candidate
+			compatible = true
+		}
+	}
 	if !e.Stable || e.Boot == "" || e.Namespace == "" {
 		r.issue("snapshot-unverified", "readiness", "", "Inventory is incomplete, changing, or lacks boot/namespace identity")
 		r.Resources.State = "unknown"
@@ -190,7 +202,7 @@ func Plan(name string, p config.DirectPolicy, e Inventory) Report {
 				fp.routes(&r, p, routes, i)
 			}
 		}
-		r.routing(p, e.Families[i], family)
+		r.routingRules(p, e.Families[i], family, proof.unreachable[i])
 		r.Families[i] = fp
 	}
 	r.firewall(p.Mark, e.NFT)
@@ -210,7 +222,7 @@ func Plan(name string, p config.DirectPolicy, e Inventory) Report {
 			if e.Stable && e.Boot != "" && e.Namespace != "" && it.ID != "nft-unavailable" && it.ID != "nft-helper-unavailable" {
 				it.Fingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%x:%s", h, it.ID))))
 				match = p.Accept[it.ID] == it.Fingerprint
-				if scoped, ok := dynamicEvidence(p, e, it.ID); p.AcceptScope == 2 && ok {
+				if scoped, ok := dynamicEvidence(p, e, it.ID, compatible); p.AcceptScope == 2 && ok {
 					v2 := fmt.Sprintf("v2-%x", sha256.Sum256([]byte(safeJSON([]any{2, name, p, it.ID, scoped}))))
 					match = p.Accept[it.ID] == v2
 					it.Fingerprint = v2
@@ -257,6 +269,10 @@ func (r *Report) collision(family string) {
 }
 
 func (r *Report) routing(p config.DirectPolicy, e familyEvidence, family string) {
+	r.routingRules(p, e, family, nil)
+}
+
+func (r *Report) routingRules(p config.DirectPolicy, e familyEvidence, family string, exemptUnreachable map[int]bool) {
 	if e.Routes == nil || e.Rules == nil {
 		r.resourceUnknown(family)
 	}
@@ -269,7 +285,7 @@ func (r *Report) routing(p config.DirectPolicy, e familyEvidence, family string)
 		}
 	}
 	localRules := 0
-	for _, rr := range e.Rules {
+	for idx, rr := range e.Rules {
 		priority, ok := number(rr["priority"])
 		if !ok {
 			r.resourceUnknown(family)
@@ -318,7 +334,9 @@ func (r *Report) routing(p config.DirectPolicy, e familyEvidence, family string)
 		stock = stock && ((priority == 0 && t == 255) || (priority == 32766 && t == 254) || (priority == 32767 && t == 253))
 		if text(rr, "action") == "blackhole" || text(rr, "action") == "unreachable" || text(rr, "action") == "prohibit" ||
 			text(rr, "type") == "blackhole" || text(rr, "type") == "unreachable" || text(rr, "type") == "prohibit" {
-			r.issue(family+".rule-denial", "conflict", family, "A foreign routing rule denial cannot be assumed preserved")
+			if !(exemptUnreachable != nil && exemptUnreachable[idx] && text(rr, "action") == "unreachable") {
+				r.issue(family+".rule-denial", "conflict", family, "A foreign routing rule denial cannot be assumed preserved")
+			}
 		}
 		if !stock {
 			r.issue(family+".foreign-routing", "unknown", family, "Non-stock policy rules require review of preserved destinations and ambient, active and retired paths")

@@ -103,6 +103,41 @@ func normalizeNFT(rows []row) {
 	}
 }
 
+// Bridge instances continuously advance kernel timers and learned-FDB counts.
+// Normalize only those known telemetry fields in the bridge link contexts,
+// retaining configuration, STP/port state, membership and all other data.
+var (
+	bridgeTelemetry     = []string{"gc_timer", "hello_timer", "tcn_timer", "topology_change_timer", "fdb_n_learned"}
+	bridgePortTelemetry = []string{"forward_delay_timer", "hold_timer", "message_age_timer", "topology_change_timer", "fdb_n_learned"}
+)
+
+func normalizeBridgeTelemetry(rows []row) {
+	for _, r := range rows {
+		info := object(r["linkinfo"])
+		if info == nil {
+			continue
+		}
+		if text(info, "info_kind") == "bridge" {
+			if data := object(info["info_data"]); data != nil {
+				for _, k := range bridgeTelemetry {
+					if _, present := data[k]; present {
+						data[k] = json.Number("0")
+					}
+				}
+			}
+		}
+		if text(info, "info_slave_kind") == "bridge" {
+			if data := object(info["info_slave_data"]); data != nil {
+				for _, k := range bridgePortTelemetry {
+					if _, present := data[k]; present {
+						data[k] = json.Number("0")
+					}
+				}
+			}
+		}
+	}
+}
+
 var bootUUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 func inventoryIdentity() (string, string) {
@@ -148,6 +183,7 @@ func ReadInventory() Inventory {
 			return decodeRows(dump(ctx, ipTool, append([]string{"-j"}, args...)...), false)
 		}
 		e.Links = ip("-details", "link", "show")
+		normalizeBridgeTelemetry(e.Links)
 		e.Addresses = ip("address", "show")
 		for _, l := range e.Addresses {
 			a, _ := l["addr_info"].([]any)

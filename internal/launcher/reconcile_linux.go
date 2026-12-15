@@ -253,7 +253,7 @@ func (o *owner) observePairMark(g routeGeneration, other *routeGeneration, mark 
 		if o.ledger.Version == 3 {
 			uplinkEpoch = w.SlotUplinkEpoch[g.Slot]
 		}
-		return observation{planGeneration(g, e), generationObjects(g, seen), generation, w.Epoch, uplinkEpoch, deadline}
+		return observation{o.planGeneration(g, e), generationObjects(g, seen), generation, w.Epoch, uplinkEpoch, deadline}
 	}
 	if other != nil {
 		return makeObservation(g), makeObservation(*other), nil
@@ -446,10 +446,10 @@ func (o *owner) recover(ctx context.Context, w witnessPacket) error {
 		return fmt.Errorf("incomplete active route generation")
 	}
 	o.ledger, o.ledgerPath, o.lastRecord, o.recordFile = r, c.Path, b, id
+	if err = o.readHistory(c.Path); err != nil {
+		return err
+	}
 	if r.Version == 3 {
-		if err = o.readHistory(c.Path); err != nil {
-			return err
-		}
 		for _, mark := range r.Issued {
 			if o.history[mark] {
 				return fmt.Errorf("checkpoint reuses a historically issued mark")
