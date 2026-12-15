@@ -134,6 +134,14 @@ func TestPolicyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	base := string(b)
+	legacy, err := parsePolicies(base)
+	if err != nil || legacy["guest"].BlockUnavailable {
+		t.Fatalf("legacy policy semantics changed: %+v %v", legacy, err)
+	}
+	blocked, err := parsePolicies(strings.Replace(base, "version = 1", "version = 2", 1))
+	if err != nil || !blocked["guest"].BlockUnavailable {
+		t.Fatalf("version 2 did not enable blocking: %+v %v", blocked, err)
+	}
 	if _, err := parsePolicies(base + `
 [[policies.guest.split]]
 table = 254
@@ -144,7 +152,7 @@ socket-writers = "` + strings.Repeat("a", 64) + `"`); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{
-		strings.Replace(base, "version = 1", "version = 2", 1),
+		strings.Replace(base, "version = 1", "version = 3", 1),
 		strings.Replace(base, "interface =", "Interface =", 1),
 		strings.Replace(base, "overrides = []", `overrides = ["203.0.113.2/24"]`, 1),
 		strings.Replace(base, "17071", "17771", 1),

@@ -23,15 +23,55 @@ type RouteObject struct {
 	HopLimit                       uint32 `json:",omitempty"`
 }
 
+func routeMetric(kind string) uint32 {
+	if kind == "unreachable" {
+		return 2
+	}
+	return 1
+}
+
+func scopedPrefixes(family int) []string {
+	if family == 0 {
+		return []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32"}
+	}
+	return []string{"::/127", "fe80::/10", "ff00::/8"}
+}
+
+// GuardObjects is the persistent protective set for a blocking policy. Both
+// families keep their selectors, main exceptions, scoped throws and a
+// device-independent higher-metric unreachable default. Forwarding defaults
+// are added separately as leased metric-1 routes.
+func GuardObjects(p config.DirectPolicy) (out []RouteObject) {
+	if !p.BlockUnavailable {
+		return nil
+	}
+	for i := 0; i < 2; i++ {
+		for _, prefix := range scopedPrefixes(i) {
+			out = append(out, RouteObject{Family: i, Kind: "throw", Table: p.Table, Destination: prefix})
+		}
+		out = append(out, RouteObject{Family: i, Kind: "unreachable", Table: p.Table, Destination: "default"})
+		out = append(out, RouteObject{Family: i, Kind: "exception", Table: 254, Priority: p.Priorities[0], Mark: p.Mark})
+	}
+	for i := 0; i < 2; i++ {
+		out = append(out, RouteObject{Family: i, Kind: "selector", Table: p.Table, Priority: p.Priorities[1], Mark: p.Mark})
+	}
+	return out
+}
+
 func DesiredObjects(p config.DirectPolicy, report Report) (out []RouteObject) {
+	if p.BlockUnavailable {
+		out = append(out, GuardObjects(p)...)
+	}
 	for i, fp := range report.Families {
 		if fp.Effective != "direct" {
 			continue
 		}
 		out = append(out, RouteObject{Family: i, Kind: "route", Table: p.Table,
 			IfIndex: report.IfIndex, Device: p.Interface, Gateway: fp.Gateway, HopLimit: fp.HopLimit})
-		prefixes := []string{"0.0.0.0/8 127.0.0.0/8 169.254.0.0/16 224.0.0.0/4 255.255.255.255/32", "::/127 fe80::/10 ff00::/8"}[i]
-		for _, prefix := range strings.Fields(prefixes) {
+		if p.BlockUnavailable {
+			continue
+		}
+		for _, prefix := range scopedPrefixes(i) {
 			out = append(out, RouteObject{Family: i, Kind: "throw", Table: p.Table, Destination: prefix})
 		}
 		out = append(out, RouteObject{Family: i, Kind: "exception", Table: 254, Priority: p.Priorities[0], Mark: p.Mark},
@@ -85,13 +125,16 @@ func (r RouteObject) routeMessage(add bool, progFD int) []byte {
 	} else {
 		body[5], body[7] = unix.RTPROT_STATIC, unix.RTN_UNICAST
 		attr(unix.RTA_TABLE, r.Table)
-		attr(unix.RTA_PRIORITY, 1)
-		if r.Kind == "throw" {
+		attr(unix.RTA_PRIORITY, routeMetric(r.Kind))
+		switch r.Kind {
+		case "throw":
 			body[7] = unix.RTN_THROW
 			p := netip.MustParsePrefix(r.Destination)
 			body[1] = byte(p.Bits())
 			body = appendRTAttr(body, unix.RTA_DST, p.Addr().AsSlice())
-		} else {
+		case "unreachable":
+			body[7] = unix.RTN_UNREACHABLE
+		default:
 			attr(unix.RTA_OIF, r.IfIndex)
 			body = appendRTAttr(body, unix.RTA_GATEWAY, netip.MustParseAddr(r.Gateway).AsSlice())
 			if add && r.HopLimit != 0 {
@@ -200,7 +243,7 @@ func (r RouteObject) matches(got row) bool {
 	t, tok := routeTable(got)
 	m, mok := number(got["metric"])
 	flags, _ := got["flags"].([]any)
-	if !tok || t != r.Table || !mok || m != 1 || text(got, "protocol") != "static" ||
+	if !tok || t != r.Table || !mok || m != routeMetric(r.Kind) || text(got, "protocol") != "static" ||
 		!hasOnly(got, "type dst table protocol metric scope flags pref gateway dev encap metrics") ||
 		got["flags"] != nil && (flags == nil || len(flags) != 0) ||
 		got["scope"] != nil && text(got, "scope") != "global" ||
@@ -228,13 +271,18 @@ func (r RouteObject) matches(got row) bool {
 	} else if v := object(got["encap"]); len(v) != 2 || text(v, "encap_type") != "bpf" || text(v, "out") != r.Lease {
 		return false
 	}
-	if r.Kind == "throw" {
+	switch r.Kind {
+	case "throw":
 		p, ok := routePrefix(got, r.Family)
 		return ok && p.String() == r.Destination && routeKind(got) == "throw" && got["gateway"] == nil &&
 			(got["dev"] == nil || r.Family == 1 && got["dev"] == "lo")
+	case "unreachable":
+		return routeKind(got) == "unreachable" && defaultRoute(got, r.Family) && got["gateway"] == nil &&
+			(got["dev"] == nil || r.Family == 1 && got["dev"] == "lo")
+	default:
+		return routeKind(got) == "unicast" && defaultRoute(got, r.Family) && text(got, "dev") == r.Device &&
+			text(got, "gateway") == r.Gateway
 	}
-	return routeKind(got) == "unicast" && defaultRoute(got, r.Family) && text(got, "dev") == r.Device &&
-		text(got, "gateway") == r.Gateway
 }
 
 // Each journaled object must be present exactly once. No object is deducted

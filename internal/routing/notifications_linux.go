@@ -105,9 +105,9 @@ func ProtectedEvent(m syscall.NetlinkMessage) (RouteEvent, bool, error) {
 func (r RouteObject) Event(add bool) RouteEvent {
 	p := r.Priority
 	if !r.rule() {
-		p = 1
+		p = routeMetric(r.Kind)
 	}
-	return RouteEvent{add, r.rule(), r.Kind == "route", r.Table, p, r.Family}
+	return RouteEvent{add, r.rule(), r.Kind == "route" || r.Kind == "unreachable", r.Table, p, r.Family}
 }
 
 // Tie generation continuity to selected-device inputs, including changes

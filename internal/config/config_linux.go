@@ -199,11 +199,17 @@ func resolveGuest(g GuestProfile, initial string, names []any, policies map[stri
 	var slots []slot
 	marks := make(map[uint32]bool)
 	g.Initial = initial
+	blockSet := false
 	for _, entry := range names {
 		name, _ := entry.(string)
 		p, ok := policies[name]
 		if !ok || p.Mark == 0 || marks[p.Mark] || p.AcceptScope != 2 || len(p.Accept) == 0 || len(p.Overrides) != 0 || len(p.Split) != 0 {
 			return GuestProfile{}, fmt.Errorf("invalid or duplicate guest selection %q", name)
+		}
+		if len(g.Selections) == 0 {
+			blockSet = p.BlockUnavailable
+		} else if p.BlockUnavailable != blockSet {
+			return GuestProfile{}, fmt.Errorf("guest selections mix ambient and blocked missing-family semantics")
 		}
 		marks[p.Mark] = true
 		s := slot{p.Table, p.Priorities}
@@ -262,13 +268,14 @@ type SplitDefault struct {
 }
 
 type DirectPolicy struct {
-	Interface   string
-	Mark, Table uint32
-	Priorities  [3]uint32
-	Overrides   []string
-	Split       []SplitDefault
-	AcceptScope uint32            `json:",omitempty"`
-	Accept      map[string]string `json:"-"`
+	Interface        string
+	Mark, Table      uint32
+	Priorities       [3]uint32
+	Overrides        []string
+	Split            []SplitDefault
+	AcceptScope      uint32            `json:",omitempty"`
+	Accept           map[string]string `json:"-"`
+	BlockUnavailable bool              `json:",omitempty"`
 }
 
 var (
@@ -299,8 +306,9 @@ func parsePolicies(data string) (map[string]DirectPolicy, error) {
 		return nil, err
 	}
 	tables, ok := doc["policies"].(map[string]any)
-	if !ok || len(tables) == 0 || len(doc) != 2 || doc["version"] != int64(1) {
-		return nil, fmt.Errorf("expected version = 1 and nonempty policies")
+	version, vok := doc["version"].(int64)
+	if !ok || len(tables) == 0 || len(doc) != 2 || !vok || version != 1 && version != 2 {
+		return nil, fmt.Errorf("expected version = 1 or 2 and nonempty policies")
 	}
 	out := make(map[string]DirectPolicy)
 	for name, raw := range tables {
@@ -311,6 +319,9 @@ func parsePolicies(data string) (map[string]DirectPolicy, error) {
 		p, err := parsePolicy(m)
 		if err != nil {
 			return nil, fmt.Errorf("policy %q: %w", name, err)
+		}
+		if version == 2 {
+			p.BlockUnavailable = true
 		}
 		out[name] = p
 	}

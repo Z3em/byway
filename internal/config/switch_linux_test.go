@@ -29,6 +29,14 @@ selections = ["a1", "b1", "a2"]
 		g.Selections[0].Slot != g.Selections[2].Slot || g.Selections[1].Slot == g.Selections[0].Slot {
 		t.Fatalf("unexpected named profile: %+v; %v", g, err)
 	}
+	blocked := policies()
+	for name, p := range blocked {
+		p.BlockUnavailable = true
+		blocked[name] = p
+	}
+	if g, err := parse(profile, blocked); err != nil || !g.Policy.BlockUnavailable || !g.Selections[0].Policy.BlockUnavailable {
+		t.Fatalf("blocking named profile refused: %+v; %v", g, err)
+	}
 	for _, bad := range []string{
 		strings.Replace(profile, `"a1"`, `"missing"`, 1),
 		strings.Replace(profile, `, "b1"`, "", 1),
@@ -48,6 +56,7 @@ selections = ["a1", "b1", "a2"]
 		"no acceptance":   func(p *DirectPolicy) { p.Accept = nil },
 		"override":        func(p *DirectPolicy) { p.Overrides = []string{"203.0.113.0/24"} },
 		"split":           func(p *DirectPolicy) { p.Split = []SplitDefault{{Table: 42}} },
+		"mixed semantics": func(p *DirectPolicy) { p.BlockUnavailable = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := policies()

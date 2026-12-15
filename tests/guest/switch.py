@@ -22,13 +22,13 @@ A = ("pa", "pa")
 B = ("pb", "pb")
 
 
-def configure(base, single, *, version=2, uid=65534, options="", priority=17070):
+def configure(base, single, *, version=2, uid=65534, options="", priority=17070, policy_version=1):
     if single:
         wire.ip("-6", "route", "del", "default", "dev", "b")
     wire.CONFIG.parent.mkdir()
     direct.configure_apps(uid)
     marks = {"a1": base, "b1": base + 1, "a2": base + 2}
-    text = "version = 1\n"
+    text = f"version = {policy_version}\n"
     for name, mark in marks.items():
         slot = int(name.startswith("b"))
         text += f"""
@@ -360,11 +360,14 @@ def uncertain(peer, marks):
 
 
 TRIALS = {"dual": 0xb710, "single": 0xb720, "faults": 0xb730,
-          "incomplete": 0xb740, "interrupted": 0xb750, "uncertain": 0xb760, "before": 0xb770}
+          "incomplete": 0xb740, "interrupted": 0xb750, "uncertain": 0xb760, "before": 0xb770,
+          "guard-before": 0xb7e0, "guard-interrupted": 0xb7f0}
 
 
 def run(peer, trial):
-    marks = configure(TRIALS[trial], trial == "single")
+    guarded = trial.startswith("guard-")
+    marks = configure(TRIALS[trial], trial == "single", policy_version=2 if guarded else 1)
+    trial = trial.removeprefix("guard-")
     if trial == "uncertain":
         return uncertain(peer, marks)
     before = inventory.snapshot()

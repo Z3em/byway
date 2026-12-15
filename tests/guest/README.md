@@ -49,6 +49,19 @@ denial on a tunnel miss, both slots, previously empty tables, bridge
 creation/removal and unchanged legacy rules. It does not run Docker or
 AmneziaWG.
 
+`blocked.py` exercises version 2 routing policies through the normal owner
+and broker. It compares default traffic against a working dual-stack tunnel,
+including IPv4-mapped sockets, positive LAN and scoped controls, family loss
+and recovery, no ready families, broker downtime, interrupted forwarding
+restoration and switching. A netlink listener checks for guard and selector
+deletions during refreshes. `blocked.py shared` uses the shared-gateway
+topology and checks a specific IPv6 VPN route. The separate `family_guard.py` kernel
+experiment uses `SO_MARK` in a disposable VM, not the Byway classifier;
+it is deliberately outside the normal-binary count.
+Run `timeout 90 unshare --net python3 -IBu /mnt/blocked.py lost-guard`
+only in its own fresh overlay. This destructive test replaces an owned
+guard with a lookalike. Require refusal and discard the overlay.
+
 `direct.py` runs the same matrix through the broker, with both families
 ready and then with each uplink default removed in turn. It tests a
 surviving app across broker loss (the lost foreground status diagnostic

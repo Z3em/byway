@@ -3,7 +3,6 @@ package launcher
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -67,7 +66,7 @@ func (o *owner) retireRoutes() error {
 		return err
 	}
 	o.ledger.Installed = seen
-	for _, kind := range []string{"selector", "exception", "throw", "route"} {
+	for _, kind := range []string{"selector", "exception", "throw", "route", "unreachable"} {
 		for i := 0; i < len(o.ledger.Installed); {
 			r := o.ledger.Installed[i]
 			if r.Kind != kind {
@@ -280,7 +279,9 @@ func (o *owner) reconcile(ctx context.Context) error {
 		}
 		return err
 	}
-	if o.ledger.Phase != "active" {
+	guardedPhase := o.ledger.Policy.BlockUnavailable && o.ledger.Other == nil &&
+		(o.ledger.Phase == "active" || o.ledger.Phase == "guarded-updating")
+	if !guardedPhase && o.ledger.Phase != "active" {
 		return fmt.Errorf("incomplete routing transaction; state retained")
 	}
 	v, err := o.observe()
@@ -301,6 +302,13 @@ func (o *owner) reconcile(ctx context.Context) error {
 		return errors.Join(err, revokeErr)
 	}
 	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if o.ledger.Policy.BlockUnavailable && o.ledger.Other == nil {
+		err = o.reconcileGuarded(ctx, v)
+		if errors.Is(err, errSuperseded) {
+			return nil
+		}
 		return err
 	}
 	// An expired upstream lifetime independently closes the direct paths.
@@ -356,6 +364,10 @@ func (o *owner) reconcile(ctx context.Context) error {
 		ctx.Err() != nil || !validDeadline(v.deadline) {
 		return nil
 	}
+	return o.renewActive(v)
+}
+
+func (o *owner) renewActive(v observation) error {
 	for _, l := range o.leases {
 		got, e := l.deadline()
 		if e != nil || got != o.until {
@@ -377,7 +389,7 @@ func (o *owner) reconcile(ctx context.Context) error {
 		if !validDeadline(v.deadline) {
 			return o.abortRenewal()
 		}
-		if err = l.update(v.deadline); err != nil {
+		if err := l.update(v.deadline); err != nil {
 			return errors.Join(err, o.abortRenewal())
 		}
 	}
@@ -442,7 +454,11 @@ func (o *owner) recover(ctx context.Context, w witnessPacket) error {
 	if r.UID != o.g.UID || r.GID != o.g.GID {
 		return fmt.Errorf("guest policy differs from checkpoint")
 	}
-	if !completeGeneration(r.routeGeneration) {
+	if r.Phase == "guarded-updating" {
+		if !validGuardedUpdate(r.routeGeneration) {
+			return fmt.Errorf("incomplete guarded forwarding update")
+		}
+	} else if !completeGeneration(r.routeGeneration) {
 		return fmt.Errorf("incomplete active route generation")
 	}
 	o.ledger, o.ledgerPath, o.lastRecord, o.recordFile = r, c.Path, b, id
@@ -506,12 +522,26 @@ func completeGeneration(r routeGeneration) bool {
 	if len(r.Desired) == 0 {
 		return len(r.Installed) == 0 && len(r.Leases) == 0
 	}
-	if r.Baseline.Decision != "propose" || len(r.Leases) == 0 || len(r.Leases) > 2 {
+	if r.Policy.BlockUnavailable {
+		if len(r.Leases) == 0 {
+			return guardedOnlyMatches(r)
+		}
+		if len(r.Leases) > 2 || r.Baseline.Decision != "propose" || !validGuardedUpdate(r) {
+			return false
+		}
+	} else if r.Baseline.Decision != "propose" || len(r.Leases) == 0 || len(r.Leases) > 2 {
 		return false
 	}
 	want := routing.DesiredObjects(r.Policy, r.Baseline)
 	if len(want) != len(r.Desired) || len(want) != len(r.Installed) {
 		return false
+	}
+	guards := 0
+	if r.Policy.BlockUnavailable {
+		guards = len(routing.GuardObjects(r.Policy))
+		if len(r.Desired) != guards+len(r.Leases) {
+			return false
+		}
 	}
 	i := 0
 	for k := range want {
@@ -520,14 +550,13 @@ func completeGeneration(r routeGeneration) bool {
 				return false
 			}
 			id := r.Leases[i]
-			if len(id.Name) != 34 || id.Name[:2] != "bw" || id.MapID == 0 || id.ProgID == 0 {
+			if !leaseIdentityValid(id) {
 				return false
 			}
-			if _, err := hex.DecodeString(id.Name[2:]); err != nil {
-				return false
-			}
-			if i == 1 && (id.Name == r.Leases[0].Name || id.MapID == r.Leases[0].MapID || id.ProgID == r.Leases[0].ProgID) {
-				return false
+			for j := 0; j < i; j++ {
+				if id.Name == r.Leases[j].Name || id.MapID == r.Leases[j].MapID || id.ProgID == r.Leases[j].ProgID {
+					return false
+				}
 			}
 			want[k].Lease = id.Name
 			i++
@@ -545,5 +574,8 @@ func completeGeneration(r routeGeneration) bool {
 			return false
 		}
 	}
-	return i == len(r.Leases)
+	if i != len(r.Leases) {
+		return false
+	}
+	return true
 }

@@ -1,4 +1,6 @@
 version = 1
+# For new named policies, use version = 2 instead to automatically block
+# missing-family defaults. Requires fresh review; see README before migration.
 
 # Illustrative guest resource declaration, not a reservation or ownership record.
 [policies.guest]

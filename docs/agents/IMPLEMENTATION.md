@@ -1,10 +1,63 @@
-# Byway implementation plan — v4
+# Byway implementation plan — v5
 
-**Desktop activation is separate.** [Architecture v6](ARCHITECTURE.md)
-defines behavior. This extends [plan v3](archive/IMPLEMENTATION-v3.md)
-with M7.1 routing compatibility work. The [handoff](HANDOFF.md)
+**Desktop activation is separate.** [Architecture v7](ARCHITECTURE.md)
+defines the target. This extends [plan v4](archive/IMPLEMENTATION-v4.md)
+with M8 missing-family blocking. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
 not tests of the successor.
+
+## M8 — Automatic missing-family blocking (guest only)
+
+**Implementation:** `policies.toml` version 2 opts all named selections
+into automatic blocking. Version 1 retains ambient fallback. The owner
+keeps metric-2 unreachable defaults under the metric-1 leased paths and
+records `guarded-updating` while changing forwarding. Initial installation
+may be partial before admission; subsequent refresh checkpoints cannot
+forget previously installed guards. A guarded generation with no leases
+can be recovered but cannot authorize a launch.
+
+**Evidence:** The standalone kernel probe exercised five successive
+readiness states. The [normal-binary fixture](../../tests/guest/blocked.py)
+checked the actual launch report, local errors and peer counters, not just
+route dumps. It exercised an ordinary dual-stack tunnel alongside managed
+traffic, a shared IPv4 gateway, a more-specific IPv6 tunnel route, broker
+downtime and supervised recovery. An identical replacement of an owned
+guard did not restore authority. These are isolated synthetic networks,
+not Firefox or workstation tests. Pre-M8 rollback reference: `8f5bf0d`.
+
+Both standard and CGO-disabled Linux amd64 builds passed 132 guest
+checks each, including suspend, plus five separate destructive overlays
+per build (lost guard, missing/corrupt record, lost supervisor, replaced
+switch record). One earlier static run stopped in the legacy deadline
+fixture before injection: a successful IPv4 echo did not prove both
+leases existed. The fixture now checks both direct peer sources and two
+generations before stopping the worker. Both complete suites passed
+afterward. Unit, race, vet, build and module verification passed.
+
+### Acceptance gates
+
+1. Prove full-mark selectors, scoped throws and a persistent unreachable
+   default alongside preferred forwarding defaults in a disposable guest.
+   Compare with a functioning ordinary dual-stack tunnel. A kernel probe
+   is not a test of the Byway binary.
+2. Version configuration, report `blocked` distinctly from `ambient` and
+   `none`, bind review and recovery evidence to policy semantics and
+   reject mixed semantics across slots. Preserve previous policy behavior.
+3. Implement exact guard encoding and readback, notification matching,
+   ownership subtraction, retained guards with zero leases, and recovery
+   of interrupted updates. Separate active forwarding replacement from
+   full mark retirement. Never remove an active guard for a refresh.
+4. Gate release on normal-binary peer observations for both one-family
+   cases, dual stack and neither ready. Cover TCP, first and repeated UDP,
+   mapped IPv4, scoped and specific destinations, foreign denials, ordinary
+   traffic, address loss/restoration, RA expiry, recreated devices, paused
+   and restarted workers, switching and interrupted mutations. Require
+   zero missing-family default delivery on both tunnel and physical peers
+   for active marks, positive ready-family controls and verified retirement.
+
+Do not replace an active installation. Retire under its original owner
+before migration or rollback, retain issuance history and use fresh marks.
+Never downgrade over uncertain state.
 
 ## Source and test boundaries
 

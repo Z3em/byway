@@ -179,7 +179,8 @@ func (s *supervisorState) notify(m syscall.NetlinkMessage, policy config.DirectP
 		s.observed = true
 		return nil
 	}
-	if s.checkpoint.Phase == "active" && !e.Add && e.Default && e.Priority == 1 && !s.deleted[e.Family] {
+	if (s.checkpoint.Phase == "active" || s.checkpoint.Phase == "guarded-updating") &&
+		!e.Add && e.Default && e.Priority == 1 && !s.deleted[e.Family] {
 		s.deleted[e.Family] = true
 		return nil
 	}
@@ -320,6 +321,13 @@ func (s *supervisorState) replyAt(p witnessPacket, g config.GuestProfile, now ui
 				if !slot.hasGeneration && len(gen.Leases) == 0 {
 					*slot = slotWitness{uplink: gen.Baseline.IfIndex, uplinkEpoch: slot.uplinkEpoch}
 				}
+				// A guarded update record is written only after the worker
+				// consumed any witnessed auto-deletion into the installed
+				// inventory. New missing routes still require fresh evidence.
+				if r.Phase == "guarded-updating" && gen.Policy.BlockUnavailable {
+					slot.deleted = [2]bool{}
+					slot.linkGone = false
+				}
 			}
 			for i := range s.slots {
 				if !present[i] {
@@ -332,6 +340,10 @@ func (s *supervisorState) replyAt(p witnessPacket, g config.GuestProfile, now ui
 			s.uplink = r.Baseline.IfIndex
 		}
 		if len(r.Installed) == 0 && len(r.Leases) == 0 {
+			s.deleted = [2]bool{}
+			s.linkGone = false
+		}
+		if r.Phase == "guarded-updating" && r.Policy.BlockUnavailable {
 			s.deleted = [2]bool{}
 			s.linkGone = false
 		}
@@ -393,7 +405,8 @@ func runOwner() error {
 			return fmt.Errorf("owner exited without verified retirement")
 		}
 		if ctx.Err() != nil || s.uncertain != nil || s.pending != nil ||
-			(s.checkpoint.Phase != "active" && s.checkpoint.Phase != "switch-prepared" && s.checkpoint.Phase != "switch-retiring") ||
+			(s.checkpoint.Phase != "active" && s.checkpoint.Phase != "guarded-updating" &&
+				s.checkpoint.Phase != "switch-prepared" && s.checkpoint.Phase != "switch-retiring") ||
 			status.ExitCode() == 125 {
 			return fmt.Errorf("owner recovery refused (%v; %v); discard guest overlay", status, s.uncertain)
 		}

@@ -248,9 +248,18 @@ func PlanScoped(name string, p config.DirectPolicy, e Inventory, scope ForeignSc
 		r.Decision = "propose"
 		for i := range r.Families {
 			f := &r.Families[i]
-			f.Effective = "ambient"
-			if f.Readiness == "ready" {
-				f.Effective = "direct"
+			if p.BlockUnavailable {
+				f.Effective = "none"
+				if f.Readiness == "ready" {
+					f.Effective = "direct"
+				} else if f.Readiness == "absent" {
+					f.Effective = "blocked"
+				}
+			} else {
+				f.Effective = "ambient"
+				if f.Readiness == "ready" {
+					f.Effective = "direct"
+				}
 			}
 		}
 	}

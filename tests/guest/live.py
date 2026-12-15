@@ -214,11 +214,17 @@ def outage(peer, app, supervisor):
     with stopped(supervisor.pid):
         time.sleep(1.1)
         lease_expired(peer, app)
-    wait_for("fresh validation after witness delay", lambda: wire.request(app, "v4", "first",
-             wire.endpoint(wire.PUBLIC, "v4", wire.OPEN)).startswith("ok "))
+    # This legacy profile can reach the same peer via the tunnel while
+    # rebuilding. A successful IPv4 echo alone is not a two-lease barrier.
+    def both_direct():
+        return len(set(generations())) == 2 and all(
+            wire.request(app, family, "first", wire.endpoint(wire.PUBLIC, family, wire.OPEN))
+            .startswith(f"ok peer-saw=[{source}]:")
+            for family, source in zip(("v4", "v6"), wire.CLIENT_A))
+    wait_for("fresh dual-stack validation after witness delay", both_direct)
     print("PASS delayed supervisor validation cannot keep forwarding alive")
-    previous = generations()
     with stopped(child):
+        previous = generations()
         deadline = remove_deadlines()
         lease_expired(peer, app)
         assert time.clock_gettime_ns(time.CLOCK_BOOTTIME) < deadline

@@ -1,8 +1,9 @@
-# Byway architecture — v6
+# Byway architecture — v7
 
-This revision extends [v5](archive/ARCHITECTURE-v5.md) with a bounded
-auxiliary routing proof. The [implementation plan](IMPLEMENTATION.md)
-records tested scope. Desktop activation and migration are separate decisions.
+This target extends [v6](archive/ARCHITECTURE-v6.md) with automatic
+blocking of unavailable default routes. **Not shipped in M7.2.** See the
+[implementation plan](IMPLEMENTATION.md) for gates and tested scope.
+Desktop activation and migration are separate decisions.
 
 ## Contract and ownership
 
@@ -34,8 +35,8 @@ source selection, including temporary addresses and IPv6 link-local
 gateways; a link-local source alone does not establish Internet readiness.
 Preserve local, connected and scoped link-local treatment. No spare
 address, exclusive uplink, Byway NAT or `notrack`. Admission is strict,
-delivery best effort: traffic may fail or use ambient policy when direct
-routing stops working. A successful launch or switch is not wire evidence.
+delivery best effort: traffic may fail when direct routing stops working.
+A successful launch or switch is not wire evidence.
 
 ### Desktop launch boundary
 
@@ -108,10 +109,38 @@ changes. Never treat a stale snapshot as verified.
 | Admission or replacement condition | Decision |
 |---|---|
 | Both families verified ready and compatible | Report both direct |
-| One ready, other positively unavailable | Report the available family direct and the other ambient; apply the compatibility checks below to both |
+| One ready, other positively unavailable | In the new policy report the ready family direct and the absent family blocked for default traffic; check both |
 | Neither ready; readiness uncertain; stale state; ownership lost; known conflict | Refuse |
 | Relevant compatibility unknown, no known conflict | Refuse by default. Only an explicit administrator opt-in covering that uncertainty permits proceeding; report the assumption |
 | Applicable foreign denial demonstrably preserved | Keep the denial authoritative; that denial alone is not incompatibility |
+
+### Automatic missing-family blocking
+
+Apply the new semantics automatically in a versioned direct policy; an
+operator selects an interface, not a permanent family mask. Existing
+policies retain ambient fallback until explicitly migrated and reviewed.
+Bind semantics into planning, acceptance fingerprints, admission, switching
+and recovery. Never promote old acceptance or live state to the new policy.
+
+For each active full-width mark, keep both families' lookup rules, main
+exceptions, scoped throws and a device-independent higher-metric
+`unreachable default` in the owned tables. Only ready families additionally
+get the preferred leased unicast default. Stage and verify the whole
+protective set before exposing a mark. A missing default must fail locally
+rather than fall through to a host default. IPv4-mapped traffic follows
+IPv4. Applications choose whether to try the other family.
+
+During same-uplink refresh, replace only leased forwarding paths, never
+remove the active protection to rebuild a generation. Revoke stale leases
+before replacement. With neither family usable, refuse admission and keep
+the guards. Uncertain evidence cannot authorize renewal or a claim of
+verified absence. Preserve the one-second bound below. Report loss of
+ownership, never assume a missing guard still protects traffic.
+
+This governs default lookups for eligible sockets with the active mark.
+It does not disable a protocol, suppress DNS answers or guarantee VPN
+isolation. More-specific routes (even VPN prefixes in `main`), unmarked
+resolvers, foreign mark changes and retired sockets are not covered.
 
 Compatibility requires bounded **positive** checks for affected routing
 decisions, masked mark readers and writers (socket and packet), and
@@ -137,7 +166,7 @@ Beyond stock and quick-style rules, support one complete arrangement:
 local → reserved slots → main suppressing defaults → inverted full-mark
 tunnel lookup → IPv4-only masked lookup and unreachable → unconditional
 auxiliary lookup → main → optional stock default. Check both families,
-including an ambient one. Require unique ordered priorities and empty,
+including a blocked or legacy ambient one. Require unique ordered priorities and empty,
 distinct auxiliary tables separate from tunnel and reserved tables.
 Check again before renewing authority; emptiness is an observation, not
 a promise. Unsupported rules remain grounds for refusal.
@@ -180,7 +209,8 @@ sockets. Do not rely on supervisor timing or a socket-creation check.
   the route check. Do not retry via `host` or force VPN fallback. This
   temporary interruption can cause errors, timeouts and connection loss.
   It is not a new firewall rule or a substitute for withdrawing invalid
-  selectors. Once withdrawn, ordinary ambient routing may apply.
+  forwarding routes. The active guard must survive their withdrawal;
+  ordinary ambient routing may apply after mark retirement.
 - Packets already past the check may be queued, transmitted or delivered
   later. The bound is on authorization, **not wire time or recovery time**.
   An outage can persist until ownership and live policy are verified.
@@ -201,7 +231,7 @@ retirement. Exhaustion refuses a switch and preserves verified active policy.
 
 | Phase | Required action |
 |---|---|
-| Prepare | Record intent and stage the replacement's routing inventory for both families, including verified ambient treatment for any absent family. Keep the old selection in place. |
+| Prepare | Record intent and stage the replacement's routing inventory for both families, including verified default blocking for absent families under the new policy. Keep the old selection in place. |
 | Publish | Revalidate and use one writer to replace the initialized mark entry in a single-entry **regular BPF hash** with `BPF_EXIST`. This is atomic entry replacement, not compare-and-swap or a routing transaction. New eligible sockets see old or new, not an intermediate policy. |
 | Retire | Withdraw old direct rules before removing their local exceptions; verify retirement before freeing the slots. Add no reject rules. Old sockets may fail or use ambient routing, but their mark must not grant the new Byway path. No migration promise. |
 | Verify | Check the selected mark and its effective routing, then report active policy and cleanup separately. |

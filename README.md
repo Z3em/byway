@@ -8,7 +8,8 @@ managed apps without changing the default for other apps.
 **Release candidate: disposable Linux amd64 guests only.** `direct` needs
 an independently running owner and broker. Use a fresh guest overlay.
 Desktop activation and migration are not supported.
-Legacy configurations are rejected, not translated or silently downgraded.
+Predecessor-branch configurations are rejected. Supported version 1
+routing policies retain their original missing-family behavior.
 
 ## Build and configure
 
@@ -97,6 +98,29 @@ The same file ownership, path and size rules apply. This is diagnostic only:
 no reservations, networking changes, ownership adoption, or direct launches.
 Use it only in the intended Linux network namespace.
 
+For named direct selections, the **`policies.toml` version** controls
+what happens when an uplink lacks a usable family. This is separate from
+the application, guest and acceptance versions.
+
+| `policies.toml` | IPv4 only | IPv6 only | Dual stack |
+|---|---|---|---|
+| `version = 1` (legacy) | IPv6 ambient | IPv4 ambient | both direct |
+| `version = 2` | IPv6 blocked | IPv4 blocked | both direct |
+
+The available family remains direct. IPv4-mapped destinations follow IPv4.
+With version 2 a missing family fails default-routed connections locally;
+an application may then try another address, but Byway does not force it
+to do so. The owner automatically follows changes on the selected interface.
+This does not change host routing, remove AAAA records, disable IPv6
+system-wide, or block intentional more-specific routes. Loopback, connected
+LANs and scoped traffic retain their usual handling. The block covers
+eligible sockets with the **active** mark, not a separate resolver,
+existing browser process, foreign mark or retired selection.
+
+Do not edit an active configuration. Retire the existing owner first,
+keep its issuance history, use fresh marks and review fresh plans and
+fingerprints for every selection. M7.2 does not support policy version 2.
+
 Stdout is one JSON object on a completed plan, including refusals. Exit `0`
 means `decision: "propose"` (not an admission), `1` means `"refuse"`, and `125`
 means usage, privilege, policy-file/name or reporting error (stderr). Schema:
@@ -109,7 +133,7 @@ means usage, privilege, policy-file/name or reporting error (stderr). Schema:
   `state: "vacant" | "collision" | "unknown"` for the **declared** slots only.
 - `families` contains IPv4 (`"ipv4"`) then IPv6 (`"ipv6"`). Each reports
   `readiness: "ready" | "absent" | "unknown"`, `effective: "direct" |
-  "ambient" | "none"` (on refusal both are `"none"`), optional `gateway`,
+  "ambient" | "blocked" | "none"` (on refusal both are `"none"`), optional `gateway`,
   plus `actions` with `kind` and optional `prefix`. Kinds are `direct-default`,
   `preserve-local`, `preserve-scoped`, `preserve-connected`,
   `preserve-specific`, `override-specific`, and `override-split`.
@@ -222,9 +246,10 @@ Use trusted native `ip` and `nft` for M2 evidence. The owner accepts stock
 routing rules, a bounded WireGuard/AmneziaWG default pair and the
 [auxiliary arrangement](docs/agents/ARCHITECTURE.md#auxiliary-routing-proof)
 described below, not general VPN routing, split defaults or arbitrary policy rules. The guest kernel must
-support LWT output BPF and its boot-time clock helper. The owner stages marked
-`main`-without-default and direct selectors only for ready families and
-leaves the other family ambient.
+support LWT output BPF and its boot-time clock helper. With legacy policies
+the owner stages marked `main`-without-default and direct selectors only for
+ready families. With policy version 2 it keeps both families' selectors
+and unreachable defaults in place while replacing preferred leased routes.
 
 As root in the target network namespace, run `byway --owner guest` in a
 supervised foreground terminal and wait for `byway: owner guest ready`.
@@ -395,10 +420,11 @@ for isolated testing, not automatic startup or desktop activation.
 ## What happens if the network changes or the policy owner stops?
 
 The owner reconciles changes on the configured uplink without the broker.
-A positively unavailable family can use ambient routing once its selector
-has been removed; when neither family is ready, new direct admissions are
-refused. IPv6 router advertisements without a verifiable lifetime are not
-used for direct routing.
+With version 1 routing policies, a positively unavailable family can use
+ambient routing after its selector is removed. With version 2, the active
+selection retains its default blocks. Neither family ready or uncertain
+readiness means no new direct admissions. IPv6 router advertisements
+without a verifiable lifetime are not used for direct routing.
 
 Each packet using a Byway direct default must pass a kernel deadline check.
 The owner targets revalidation every 250 ms and also reacts to kernel

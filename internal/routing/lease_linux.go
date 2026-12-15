@@ -37,22 +37,31 @@ func attr32(a []byte) uint32 {
 
 // The dump names the installed LWT program, but does not expose its ID.
 // The caller must additionally establish exclusive installation provenance,
-// pin identity, and continuity of routing notifications.
+// pin identity, and continuity of routing notifications. Owned forwarding
+// defaults and unreachable guards are both verified against the raw dump so
+// an iproute2 rendering cannot hide extra attributes.
 func VerifyLeaseRoutes(routes []RouteObject) error {
-	want := make(map[[2]uint32]RouteObject)
+	want := make(map[[2]uint32][]RouteObject)
+	count := 0
 	for _, r := range routes {
-		if r.Lease != "" {
-			want[[2]uint32{uint32([]byte{unix.AF_INET, unix.AF_INET6}[r.Family]), r.Table}] = r
+		if r.Kind != "route" && r.Kind != "unreachable" {
+			continue
 		}
+		if r.Kind == "route" && r.Lease == "" {
+			return fmt.Errorf("owned forwarding route lacks a lease")
+		}
+		key := [2]uint32{uint32([]byte{unix.AF_INET, unix.AF_INET6}[r.Family]), r.Table}
+		want[key] = append(want[key], r)
+		count++
 	}
-	if len(want) == 0 {
+	if count == 0 {
 		return nil
 	}
 	ms, err := rawRoutes()
 	if err != nil {
 		return err
 	}
-	seen := make(map[[2]uint32]bool)
+	seen := make(map[[2]uint32][]bool)
 	for _, m := range ms {
 		if m.Header.Flags&unix.NLM_F_DUMP_INTR != 0 {
 			return fmt.Errorf("interrupted raw route dump")
@@ -73,19 +82,72 @@ func VerifyLeaseRoutes(routes []RouteObject) error {
 			t = attr32(a[unix.RTA_TABLE])
 		}
 		key := [2]uint32{uint32(d[0]), t}
-		r, needed := want[key]
+		expected, needed := want[key]
 		if !needed || d[7] == unix.RTN_THROW {
 			continue
 		}
-		if seen[key] || !matchRawLease(d, a, r) {
-			return fmt.Errorf("raw lease route mismatch")
+		matched := make([]bool, len(expected))
+		if seen[key] != nil {
+			matched = seen[key]
 		}
-		seen[key] = true
+		found := false
+		for i, r := range expected {
+			if matched[i] {
+				continue
+			}
+			if r.Kind == "route" && matchRawLease(d, a, r) || r.Kind == "unreachable" && matchRawGuard(d, a, r) {
+				matched[i], found = true, true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("raw lease or guard route mismatch")
+		}
+		seen[key] = matched
 	}
-	if len(seen) != len(want) {
-		return fmt.Errorf("raw lease route missing")
+	for key, expected := range want {
+		matched := seen[key]
+		if len(matched) != len(expected) {
+			return fmt.Errorf("raw lease or guard route missing")
+		}
+		for _, ok := range matched {
+			if !ok {
+				return fmt.Errorf("raw lease or guard route missing")
+			}
+		}
 	}
 	return nil
+}
+
+func matchRawGuard(d []byte, a map[uint16][]byte, r RouteObject) bool {
+	if d[1] != 0 || d[2] != 0 || d[3] != 0 || d[5] != unix.RTPROT_STATIC ||
+		d[6] != 0 || d[7] != unix.RTN_UNREACHABLE || attr32(d[8:12]) != 0 ||
+		attr32(a[unix.RTA_PRIORITY]) != 2 || a[unix.RTA_DST] != nil {
+		return false
+	}
+	for k, v := range a {
+		switch k {
+		case unix.RTA_TABLE, unix.RTA_PRIORITY:
+		case unix.RTA_OIF:
+			if r.Family != 1 || attr32(v) != 1 {
+				return false
+			}
+		case unix.RTA_PREF:
+			if r.Family != 1 || !bytes.Equal(v, []byte{0}) {
+				return false
+			}
+		case unix.RTA_CACHEINFO:
+			if r.Family != 1 || len(v) != 32 || attr32(v[8:12]) != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	if r.Family == 1 && a[unix.RTA_OIF] == nil {
+		return false
+	}
+	return true
 }
 
 func rawRoutes() ([]syscall.NetlinkMessage, error) {

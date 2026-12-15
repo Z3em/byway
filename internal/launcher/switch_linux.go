@@ -117,6 +117,24 @@ func verifySwitchCheckpoint(previous, next issuanceRecord) error {
 		}
 	}
 	switch next.Phase {
+	case "guarded-updating":
+		if next.Other != nil || previous.Other != nil || !primary ||
+			len(next.Issued) != len(previous.Issued) || !next.Policy.BlockUnavailable ||
+			!validGuardedUpdate(next.routeGeneration) {
+			return fail()
+		}
+		if previous.Phase != "active" && previous.Phase != "guarded-updating" {
+			return fail()
+		}
+		// Initial staging may be partial, but a refresh cannot forget an
+		// acknowledged guard, even temporarily. Only forwarding may shrink.
+		for _, old := range previous.Installed {
+			if old.Kind != "route" && !slices.ContainsFunc(next.Installed, func(r routing.RouteObject) bool {
+				return sameRouteObject(old, r)
+			}) {
+				return fail()
+			}
+		}
 	case "switch-staging":
 		if !reserving && (previous.Phase != next.Phase || !primary || !other) {
 			return fail()
@@ -140,6 +158,10 @@ func verifySwitchCheckpoint(previous, next issuanceRecord) error {
 	case "active", "preparing", "retiring", "retired":
 		if !primary || next.Other != nil || (previous.Other != nil &&
 			(previous.Phase != "switch-retiring" || next.Phase != "active" || len(previous.Other.Installed) != 0)) {
+			return fail()
+		}
+		if next.Phase == "active" && previous.Phase == "guarded-updating" &&
+			(len(next.Desired) == 0 || !completeGeneration(next.routeGeneration)) {
 			return fail()
 		}
 	default:
@@ -334,7 +356,7 @@ func (o *owner) retireOther(ctx context.Context) error {
 		return err
 	}
 	g.Installed = generationObjects(*g, seen)
-	for _, kind := range []string{"selector", "exception", "throw", "route"} {
+	for _, kind := range []string{"selector", "exception", "throw", "route", "unreachable"} {
 		for i := 0; i < len(g.Installed); {
 			r := g.Installed[i]
 			if r.Kind != kind {
@@ -570,7 +592,8 @@ func (o *owner) validateRecovery(r issuanceRecord) error {
 	if err := validateSnapshot(r, o.g); err != nil {
 		return err
 	}
-	if r.Phase == "switch-prepared" && r.Other != nil && preparedGeneration(r.routeGeneration) && preparedGeneration(*r.Other) ||
+	if r.Phase == "guarded-updating" && r.Other == nil && r.Policy.BlockUnavailable && validGuardedUpdate(r.routeGeneration) ||
+		r.Phase == "switch-prepared" && r.Other != nil && preparedGeneration(r.routeGeneration) && preparedGeneration(*r.Other) ||
 		r.Phase == "switch-retiring" && r.Other != nil && validRetiring(*r.Other) ||
 		r.Phase == "active" && r.Other == nil {
 		return nil
