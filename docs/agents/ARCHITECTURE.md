@@ -142,6 +142,10 @@ This governs default lookups for eligible sockets with the active mark.
 It does not disable a protocol, suppress DNS answers or guarantee VPN
 isolation. More-specific routes (even VPN prefixes in `main`), unmarked
 resolvers, foreign mark changes and retired sockets are not covered.
+A mark's DNS sockets still follow this routing: a resolver reachable only
+through a blocked default is unavailable, while a preserved specific route
+or application-level resolver reachable directly may still work. Host
+resolver configuration and ordinary applications are not changed.
 
 Compatibility requires bounded **positive** checks for affected routing
 decisions, masked mark readers and writers (socket and packet), and

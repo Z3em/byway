@@ -86,6 +86,15 @@ build and module checks passed. This is not proof of a particular VPN
 setup or authority to remove retained controller mounts. Lost controller
 ownership remains unresolved until separately authorized recovery.
 
+A bounded desktop trial confirmed direct IPv4 operation with IPv6 blocked
+and verified retirement, and exposed two limitations documented in the
+[README](../../README.md): VPN-only system nameservers can become
+unreachable to version 2 direct applications, and the temporary D-Bus
+environment workaround can leave autolaunched session daemons and portal
+helpers in the managed cgroup after the primary application exits. The
+latter must exit before verified shutdown can complete. Neither finding
+changes the routing contract or resolves D-Bus environment validation.
+
 ## Source and test boundaries
 
 Build one normal `byway` binary from the module root. The inherited

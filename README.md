@@ -117,9 +117,22 @@ LANs and scoped traffic retain their usual handling. The block covers
 eligible sockets with the **active** mark, not a separate resolver,
 existing browser process, foreign mark or retired selection.
 
+A version 2 direct application can consequently lose access to nameservers
+that are reachable only through a blocked VPN default rather than a
+preserved connected or more-specific route. Byway does not change host
+resolver configuration or suppress DNS answers. Ordinary host applications
+keep their existing resolver and VPN path; managed applications need a
+resolver reachable over the direct uplink, such as an administrator-approved
+application-level DNS-over-HTTPS setting in a separate desktop profile.
+Using an HTTPS resolver address literal avoids bootstrapping its hostname
+through the same unreachable nameservers. This is a consequence of routing
+the application's DNS sockets directly, not a DNS leak or a guarantee about
+independent resolvers.
+
 Do not edit an active configuration. Retire the existing owner first,
 keep its issuance history, use fresh marks and review fresh plans and
-fingerprints for every selection. M7.2 does not support policy version 2.
+fingerprints for every selection. Releases before 0.8.0 do not support
+policy version 2.
 
 Stdout is one JSON object on a completed plan, including refusals. Exit `0`
 means `decision: "propose"` (not an admission), `1` means `"refuse"`, and `125`
@@ -390,6 +403,20 @@ standard `LC_*` locale categories. Other variables are not forwarded;
 refusal (4 KiB per value, 16 KiB total encoded). This is not a login
 session or a way to move an already running GUI application. Omit this
 option for command-line probes that do not need a desktop session.
+
+**Known D-Bus desktop limitation:** validation currently accepts only the
+canonical `unix:path=/run/user/UID/bus` value. Sessions advertising a longer
+`DBUS_SESSION_BUS_ADDRESS` string are refused; silently weakening that check
+is not supported. Removing `DBUS_SESSION_BUS_ADDRESS` for a bounded trial
+can be a temporary workaround, but a GUI application may then auto-launch
+its own session D-Bus. Daemons and portal helpers started through that bus
+inherit the application's Byway cgroup, can daemonize and reparent to PID 1,
+and outlive the primary application. While they remain, the cgroup is not
+empty and verified shutdown or retirement cannot complete. Inspect
+`/sys/fs/cgroup/byway-guest/cgroup.procs` and close only those managed
+helpers before stopping; never terminate the owner or remove mounts and
+runtime records manually. This workaround is not a resolution of D-Bus
+environment compatibility.
 
 The routing checks recognize the kernel link kinds `wireguard` and
 `amneziawg` under the same narrow conditions. This does **not** establish
