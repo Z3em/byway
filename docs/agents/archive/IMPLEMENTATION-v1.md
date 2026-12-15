@@ -98,7 +98,7 @@ for refusal or administrator-assumed compatibility.
 
 ## M3 — One fixed direct uplink, end to end
 
-**Result:** [Fixed guest policy](../../../README.md#fixed-direct-policy-m3-disposable-linux-guest-only)
+**Result:** [Fixed guest policy](../../../README.md#direct-policy-disposable-linux-guest-only)
 uses independent owner and broker processes in the normal binary. The
 broker authenticates a fixed non-root credential profile and creates a
 gated child in the owner's cgroup at birth. After status acknowledgment
