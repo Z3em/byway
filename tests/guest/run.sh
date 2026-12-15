@@ -36,6 +36,7 @@ timeout 90 unshare --net python3 -IBu desktop.py
 timeout 90 unshare --net python3 -IBu shared.py
 timeout 90 unshare --net python3 -IBu blocked.py
 timeout 90 unshare --net python3 -IBu blocked.py shared
+timeout 90 unshare --net python3 -IBu auxiliary.py
 snapshot >"$work/after"
 cmp -s "$work/before" "$work/after"
 echo "PASS unchanged rules, routes, nftables and Byway pin/cgroup names"

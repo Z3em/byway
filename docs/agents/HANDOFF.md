@@ -1,7 +1,7 @@
 # Byway successor handoff — v1
 
 This branch starts from `master` at `265a45f` (also the recorded
-pre-fork `upstream/master`). See [Architecture v7](ARCHITECTURE.md) and
+pre-fork `upstream/master`). See [Architecture v8](ARCHITECTURE.md) and
 the [implementation plan](IMPLEMENTATION.md) for current design and
 progress. The contract and proposals below are the original handoff snapshot.
 

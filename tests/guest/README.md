@@ -62,6 +62,12 @@ Run `timeout 90 unshare --net python3 -IBu /mnt/blocked.py lost-guard`
 only in its own fresh overlay. This destructive test replaces an owned
 guard with a lookalike. Require refusal and discard the overlay.
 
+`auxiliary.py` exercises the bounded auxiliary-only compatibility variant
+with version 2 policies in the shared-gateway topology. It covers fresh
+review binding, partial and unequal rules, unsafe orderings, populated
+tables and live evidence drift, without changing a real VPN. Require
+refusal even after accepting available unknowns and verified cleanup.
+
 `direct.py` runs the same matrix through the broker, with both families
 ready and then with each uplink default removed in turn. It tests a
 surviving app across broker loss (the lost foreground status diagnostic

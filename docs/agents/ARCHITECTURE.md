@@ -1,8 +1,9 @@
-# Byway architecture — v7
+# Byway architecture — v8
 
-This target extends [v6](archive/ARCHITECTURE-v6.md) with automatic
-blocking of unavailable default routes. **Not shipped in M7.2.** See the
-[implementation plan](IMPLEMENTATION.md) for gates and tested scope.
+This revision extends [v7](archive/ARCHITECTURE-v7.md) with a second,
+bounded auxiliary routing arrangement. **Not shipped as a desktop
+service.** See the [implementation plan](IMPLEMENTATION.md) for gates and
+tested scope.
 Desktop activation and migration are separate decisions.
 
 ## Contract and ownership
@@ -162,22 +163,43 @@ ownership evidence or turn unknown family readiness into availability.
 
 ### Auxiliary routing proof
 
-Beyond stock and quick-style rules, support one complete arrangement:
-local → reserved slots → main suppressing defaults → inverted full-mark
-tunnel lookup → IPv4-only masked lookup and unreachable → unconditional
-auxiliary lookup → main → optional stock default. Check both families,
-including a blocked or legacy ambient one. Require unique ordered priorities and empty,
-distinct auxiliary tables separate from tunnel and reserved tables.
-Check again before renewing authority; emptiness is an observation, not
-a promise. Unsupported rules remain grounds for refusal.
+Beyond stock and quick-style rules, support exactly two arrangements,
+both checked in both families including a blocked or legacy ambient one.
+Require unique ordered priorities, complete route evidence, and empty
+auxiliary tables distinct from both tunnel tables and all reserved tables.
 
-The adjacent IPv4 rules must use the same positive, explicitly masked
-`iif lo` predicate with no additional selectors. Neither zero nor any
-relevant Byway mark may match. Include future selections and retained
-issued marks; do not rely on successful tunnel forwarding to hide a
-denial. Keep ordinary rule, mark, route and firewall conflict checks.
-This proof does not authorize arbitrary unused tables, identify the
-installer of a rule, or dispense with review of foreign interactions.
+1. **Complete masked pair:** local → reserved slots → main suppressing
+   defaults → inverted full-mark tunnel lookup → IPv4-only masked lookup
+   and unreachable → unconditional auxiliary lookup → main → optional
+   stock default. The adjacent IPv4 rules must use the same positive,
+   explicitly masked `iif lo` predicate with no additional selectors.
+   Neither zero nor any relevant Byway mark may match. Include future
+   selections and retained issued marks; do not rely on successful tunnel
+   forwarding to hide a denial.
+2. **Explicitly bounded auxiliary-only variant (version 2 direct
+   policies):** no masked lookup or unreachable rule in either family,
+   and exactly one plain unconditional auxiliary lookup in each family,
+   using the same table. IPv4 requires local → all reserved slot
+   priorities → quick suppression → inverted tunnel lookup → auxiliary →
+   main → optional default. IPv6 requires local → all slots → auxiliary →
+   quick suppression → inverted tunnel lookup → main → optional default.
+   The auxiliary lookup may precede quick rules only in this exact role,
+   with both tables independently verified empty. No unreachable
+   exemption is granted.
+
+Reject partial masked pairs, extra selectors, arbitrary table exemptions
+or permutations, populated or unverifiable tables, and every unsupported
+denial. Surface a strict-shape or ordering failure as a non-waivable
+conflict in owner-compatible planning. Accepted unknown issues cannot
+override it. Bind the variant's review evidence separately from earlier
+arrangements so old approvals cannot silently authorize it.
+
+Check emptiness again before renewing authority; emptiness is an
+observation, not a promise. Keep ordinary rule, mark, route and firewall
+conflict checks. This proof does not authorize arbitrary unused tables,
+identify the installer of a rule, or dispense with review of foreign
+interactions. It does not establish ownership or authorize cleanup of
+retained controller state.
 
 Bridge runtime counters and countdowns are not forwarding configuration.
 Keep bridge identity, membership, port state, addresses, routes and

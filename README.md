@@ -245,7 +245,10 @@ need root privileges in the guest, including for peer process inspection.
 Use trusted native `ip` and `nft` for M2 evidence. The owner accepts stock
 routing rules, a bounded WireGuard/AmneziaWG default pair and the
 [auxiliary arrangement](docs/agents/ARCHITECTURE.md#auxiliary-routing-proof)
-described below, not general VPN routing, split defaults or arbitrary policy rules. The guest kernel must
+described below, not general VPN routing, split defaults or arbitrary policy rules. Version 2 policies also
+recognize the documented auxiliary-only variant when both tables are empty
+and ordering is safe. Unsupported layouts are reported as non-waivable
+planning conflicts before owner startup. The guest kernel must
 support LWT output BPF and its boot-time clock helper. With legacy policies
 the owner stages marked `main`-without-default and direct selectors only for
 ready families. With policy version 2 it keeps both families' selectors

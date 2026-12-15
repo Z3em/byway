@@ -52,9 +52,25 @@ type parsedFamily struct {
 }
 
 type foreignProof struct {
-	unreachable [2]map[int]bool
-	tunnelTable [2]uint32
+	unreachable      [2]map[int]bool
+	tunnelTable      [2]uint32
+	blockingEmptyAux bool
 }
+
+// shapeError keeps family attribution alongside the actionable strict-shape
+// reason so planners can surface it without parsing error text.
+type shapeError struct {
+	family, reason string
+}
+
+func (e *shapeError) Error() string { return e.reason }
+
+func shapeFailure(family, format string, args ...any) error {
+	return &shapeError{family: family, reason: fmt.Sprintf(format, args...)}
+}
+
+func familyLabel(i int) string { return []string{"IPv4", "IPv6"}[i] }
+func familyID(i int) string    { return []string{"ipv4", "ipv6"}[i] }
 
 func parseProtocol(r row) (bool, string, error) {
 	v, ok := r["protocol"]
@@ -199,6 +215,68 @@ func parseForeignFamily(p config.DirectPolicy, rules []row) (*parsedFamily, erro
 	return f, nil
 }
 
+func checkBlockingAuxFamily(i int, f *parsedFamily, scope ForeignScope) error {
+	label, id := familyLabel(i), familyID(i)
+	if f.suppress == nil || f.tunnel == nil {
+		return shapeFailure(id, "unsupported foreign blocking auxiliary shape requires quick suppression and inverted tunnel lookup in %s", label)
+	}
+	if f.aux == nil {
+		return shapeFailure(id, "unsupported foreign blocking auxiliary shape requires one plain wildcard lookup in %s", label)
+	}
+	if i == 0 {
+		if f.tunnel.priority >= f.aux.priority {
+			return shapeFailure(id, "unsupported foreign blocking priority ordering: IPv4 inverted tunnel lookup %d must precede auxiliary lookup %d", f.tunnel.priority, f.aux.priority)
+		}
+	} else if f.aux.priority >= f.suppress.priority {
+		return shapeFailure(id, "unsupported foreign blocking priority ordering: IPv6 auxiliary lookup %d must precede quick suppression %d", f.aux.priority, f.suppress.priority)
+	}
+	first, role := f.suppress.priority, "quick suppression"
+	if i == 1 {
+		first, role = f.aux.priority, "auxiliary"
+	}
+	for _, pri := range scope.Priorities {
+		if pri == 0 || pri >= first {
+			return shapeFailure(id, "unsupported foreign blocking priority ordering: Byway slot priority %d must precede %s %s lookup %d", pri, label, role, first)
+		}
+	}
+	return nil
+}
+
+func proveBlockingAuxTables(e Inventory, scope ForeignScope, proof foreignProof, parsed [2]*parsedFamily) error {
+	table := parsed[0].aux.table
+	if parsed[1].aux.table != table {
+		return shapeFailure("", "unsupported foreign blocking auxiliary lookups must share one table (IPv4 %d, IPv6 %d)", table, parsed[1].aux.table)
+	}
+	if !config.UsableTable(table) {
+		return shapeFailure("", "unsupported foreign blocking auxiliary lookup table %d is reserved", table)
+	}
+	for _, owned := range scope.Tables {
+		if table == owned {
+			return shapeFailure("", "unsupported foreign blocking auxiliary lookup table %d overlaps a declared routing table", table)
+		}
+	}
+	for i, tunnel := range proof.tunnelTable {
+		if tunnel != 0 && table == tunnel {
+			return shapeFailure(familyID(i), "unsupported foreign blocking auxiliary lookup table %d overlaps the %s tunnel lookup table", table, familyLabel(i))
+		}
+	}
+	for i := range e.Families {
+		if e.Families[i].Routes == nil {
+			return shapeFailure(familyID(i), "unsupported foreign blocking auxiliary lookup table %d emptiness is unverified in %s", table, familyLabel(i))
+		}
+		for _, rt := range e.Families[i].Routes {
+			t, ok := routeTable(rt)
+			if !ok {
+				return shapeFailure(familyID(i), "invalid routing table evidence in %s", familyLabel(i))
+			}
+			if t == table {
+				return shapeFailure(familyID(i), "unsupported foreign blocking auxiliary lookup table %d is populated in %s", table, familyLabel(i))
+			}
+		}
+	}
+	return nil
+}
+
 func proveForeignRules(p config.DirectPolicy, e Inventory, scope ForeignScope) (foreignProof, error) {
 	scope = normalizeScope(p, scope)
 	var proof foreignProof
@@ -210,24 +288,43 @@ func proveForeignRules(p config.DirectPolicy, e Inventory, scope ForeignScope) (
 		}
 		parsed[i] = f
 	}
+	masked := parsed[0].pos != nil || parsed[0].neg != nil || parsed[1].pos != nil || parsed[1].neg != nil
+	blockingAux := !masked && p.BlockUnavailable && (parsed[0].aux != nil || parsed[1].aux != nil)
 	desktop := false
-	for i := range parsed {
-		if parsed[i].pos != nil || parsed[i].neg != nil || parsed[i].aux != nil {
-			desktop = true
+	if !blockingAux {
+		for i := range parsed {
+			if parsed[i].pos != nil || parsed[i].neg != nil || parsed[i].aux != nil {
+				desktop = true
+			}
 		}
 	}
 	for i, f := range parsed {
 		if !f.local || !f.main {
+			if blockingAux {
+				return proof, shapeFailure(familyID(i), "unsupported foreign blocking shape requires stock local/main lookup in %s", familyLabel(i))
+			}
 			return proof, fmt.Errorf("unsupported foreign forwarding pair: stock local/main lookup missing or ambiguous")
 		}
 		if (f.suppress == nil) != (f.tunnel == nil) {
+			if blockingAux {
+				return proof, shapeFailure(familyID(i), "unsupported foreign blocking auxiliary shape requires a complete quick suppression/inverted tunnel lookup pair in %s", familyLabel(i))
+			}
 			return proof, fmt.Errorf("unsupported foreign forwarding pair: incomplete quick suppression/tunnel")
 		}
 		if f.suppress != nil && f.tunnel != nil && f.suppress.priority >= f.tunnel.priority {
+			if blockingAux {
+				return proof, shapeFailure(familyID(i), "unsupported foreign blocking priority ordering: %s quick suppression %d must precede inverted tunnel lookup %d", familyLabel(i), f.suppress.priority, f.tunnel.priority)
+			}
 			return proof, fmt.Errorf("unsupported foreign forwarding pair: quick suppression must precede tunnel lookup")
 		}
 		if f.tunnel != nil {
 			proof.tunnelTable[i] = f.tunnel.table
+		}
+		if blockingAux {
+			if err := checkBlockingAuxFamily(i, f, scope); err != nil {
+				return proof, err
+			}
+			continue
 		}
 		if desktop {
 			if f.suppress == nil || f.tunnel == nil {
@@ -266,6 +363,13 @@ func proveForeignRules(p config.DirectPolicy, e Inventory, scope ForeignScope) (
 				}
 			}
 		}
+	}
+	if blockingAux {
+		if err := proveBlockingAuxTables(e, scope, proof, parsed); err != nil {
+			return proof, err
+		}
+		proof.blockingEmptyAux = true
+		return proof, nil
 	}
 	if !desktop {
 		return proof, nil

@@ -1,8 +1,8 @@
-# Byway implementation plan — v5
+# Byway implementation plan — v6
 
-**Desktop activation is separate.** [Architecture v7](ARCHITECTURE.md)
-defines the target. This extends [plan v4](archive/IMPLEMENTATION-v4.md)
-with M8 missing-family blocking. The [handoff](HANDOFF.md)
+**Desktop activation is separate.** [Architecture v8](ARCHITECTURE.md)
+defines the target. This extends [plan v5](archive/IMPLEMENTATION-v5.md)
+with the bounded auxiliary-only compatibility variant. The [handoff](HANDOFF.md)
 and [routing investigation](POLICY-ROUTING.md) describe earlier evidence,
 not tests of the successor.
 
@@ -58,6 +58,33 @@ afterward. Unit, race, vet, build and module verification passed.
 Do not replace an active installation. Retire under its original owner
 before migration or rollback, retain issuance history and use fresh marks.
 Never downgrade over uncertain state.
+
+## M8.1 — Bounded auxiliary-only routing compatibility (guest only)
+
+**Target:** A version 2 direct policy may be compatible with no masked
+IPv4 lookup/unreachable pair, one empty plain auxiliary lookup per
+family, and the family-specific order in Architecture v8. This is a
+second strict shape, not a waiver for arbitrary empty tables or ordering.
+The existing complete masked-pair arrangement remains unchanged.
+
+**Implementation boundary:** The shared planner/owner proof decides shape;
+owner-compatible planning reports a failed strict shape or ordering as a
+non-waivable conflict. Legacy planning and fingerprints remain stable.
+Review evidence for the auxiliary-only shape is domain-separated from
+older approvals. Renewal and publication still recheck emptiness, table
+identity and ordering.
+
+**Evidence and limits:** A synthetic fixture reproduced the previous
+owner refusal with zero issuance. The
+[auxiliary fixture](../../tests/guest/auxiliary.py) passed in both
+CGO-disabled and standard full guest suites (139 PASS per build). It
+checks fresh review binding in both directions, partial and unequal
+rules, unsafe ordering, populated tables, owner refusal before issuance,
+normal-binary traffic and IPv6 blocking, live drift withdrawal and
+restoration, switching and verified retirement. Go unit, race, vet,
+build and module checks passed. This is not proof of a particular VPN
+setup or authority to remove retained controller mounts. Lost controller
+ownership remains unresolved until separately authorized recovery.
 
 ## Source and test boundaries
 

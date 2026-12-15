@@ -3,6 +3,7 @@ package routing
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -165,15 +166,30 @@ func PlanScoped(name string, p config.DirectPolicy, e Inventory, scope ForeignSc
 		Issues: []planIssue{}}
 	var proof foreignProof
 	compatible := false
-	if e.Stable && e.Boot != "" && e.Namespace != "" {
-		if candidate, err := proveForeignRules(p, e, scope); err == nil && candidate.checkTables(e) == nil {
-			proof = candidate
-			compatible = true
+	stable := e.Stable && e.Boot != "" && e.Namespace != ""
+	var strictErr error
+	if stable {
+		candidate, err := proveForeignRules(p, e, scope)
+		if err == nil {
+			err = candidate.checkTables(e)
+		}
+		if err == nil {
+			proof, compatible = candidate, true
+		} else {
+			strictErr = err
 		}
 	}
-	if !e.Stable || e.Boot == "" || e.Namespace == "" {
+	if !stable {
 		r.issue("snapshot-unverified", "readiness", "", "Inventory is incomplete, changing, or lacks boot/namespace identity")
 		r.Resources.State = "unknown"
+	}
+	if p.BlockUnavailable && stable && strictErr != nil {
+		family := ""
+		var shape *shapeError
+		if errors.As(strictErr, &shape) {
+			family = shape.family
+		}
+		r.issue("foreign-shape", "conflict", family, strictErr.Error())
 	}
 	if e.IPHelperUnavailable {
 		r.issue("ip-helper-unavailable", "readiness", "", "No trusted native ip executable at /usr/bin/ip or /usr/sbin/ip")
@@ -182,7 +198,7 @@ func PlanScoped(name string, p config.DirectPolicy, e Inventory, scope ForeignSc
 		r.issue("nft-helper-unavailable", "unknown", "", "No trusted native nft executable at /usr/sbin/nft or /usr/bin/nft")
 	}
 	link, linkErr := findUplink(e.Links, p.Interface)
-	if e.Stable && e.Boot != "" && e.Namespace != "" && linkErr == "" {
+	if stable && linkErr == "" {
 		r.IfIndex = uplinkIndex(link)
 	}
 	if e.SocketWriters == nil {
@@ -196,7 +212,7 @@ func PlanScoped(name string, p config.DirectPolicy, e Inventory, scope ForeignSc
 	r.issue("other-packet-hooks", "unknown", "", "Packet paths outside the supported nftables model (including tc, BPF and legacy xtables) are not inventoried")
 	for i, family := range []string{"ipv4", "ipv6"} {
 		fp := familyPlan{Family: family, Effective: "none", Readiness: "unknown", Actions: []planAction{}}
-		if e.Stable && e.Boot != "" && e.Namespace != "" {
+		if stable {
 			fp.discover(&r, p, e, i, link, linkErr)
 			if routes := e.Families[i].Routes; routes != nil {
 				fp.routes(&r, p, routes, i)
@@ -212,18 +228,28 @@ func PlanScoped(name string, p config.DirectPolicy, e Inventory, scope ForeignSc
 	slices.SortFunc(r.Issues, func(a, b planIssue) int { return strings.Compare(a.ID, b.ID) })
 	// Policy acceptance itself is excluded. Unknown ID and version domain-separate
 	// otherwise identical evidence so any opt-in applies to one interaction.
-	h := sha256.Sum256([]byte(safeJSON([]any{plannerVersion, name, p, e})))
+	// The detached empty-auxiliary shape has its own review domain so approvals
+	// issued before this alternative was recognized cannot authorize it.
+	hDomain := []any{plannerVersion, name, p, e}
+	if proof.blockingEmptyAux {
+		hDomain = []any{plannerVersion, "blocking-empty-aux", name, p, e}
+	}
+	h := sha256.Sum256([]byte(safeJSON(hDomain)))
 	blocked, unknown, assumed, conflict := false, false, false, false
 	for i := range r.Issues {
 		it := &r.Issues[i]
 		switch it.Kind {
 		case "unknown":
 			match := false
-			if e.Stable && e.Boot != "" && e.Namespace != "" && it.ID != "nft-unavailable" && it.ID != "nft-helper-unavailable" {
+			if stable && it.ID != "nft-unavailable" && it.ID != "nft-helper-unavailable" {
 				it.Fingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%x:%s", h, it.ID))))
 				match = p.Accept[it.ID] == it.Fingerprint
 				if scoped, ok := dynamicEvidence(p, e, it.ID, compatible); p.AcceptScope == 2 && ok {
-					v2 := fmt.Sprintf("v2-%x", sha256.Sum256([]byte(safeJSON([]any{2, name, p, it.ID, scoped}))))
+					v2Domain := []any{2, name, p, it.ID, scoped}
+					if proof.blockingEmptyAux {
+						v2Domain = []any{2, "blocking-empty-aux", name, p, it.ID, scoped}
+					}
+					v2 := fmt.Sprintf("v2-%x", sha256.Sum256([]byte(safeJSON(v2Domain))))
 					match = p.Accept[it.ID] == v2
 					it.Fingerprint = v2
 				}
